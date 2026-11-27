@@ -32,7 +32,10 @@ declare global {
         whatsappOnly: boolean
       ) => boolean;
       shareAppLink?: (title: string, text: string) => boolean;
+      hasNativeBannerAd?: () => boolean;
+      showInterstitialAd?: () => boolean;
     };
+    __nativeAdMobBannerLoaded?: boolean;
     __handleAppBack?: () => boolean;
     __onAppRevisit?: (awayMs: number) => void;
   }

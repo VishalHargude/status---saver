@@ -15,17 +15,20 @@ import android.os.Bundle
 import android.os.Environment
 import android.provider.DocumentsContract
 import android.provider.MediaStore
+import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
@@ -35,6 +38,16 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import com.google.android.gms.ads.AdError
+import com.google.android.gms.ads.AdListener
+import com.google.android.gms.ads.AdRequest
+import com.google.android.gms.ads.AdSize
+import com.google.android.gms.ads.AdView
+import com.google.android.gms.ads.FullScreenContentCallback
+import com.google.android.gms.ads.LoadAdError
+import com.google.android.gms.ads.MobileAds
+import com.google.android.gms.ads.interstitial.InterstitialAd
+import com.google.android.gms.ads.interstitial.InterstitialAdLoadCallback
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
@@ -56,14 +69,22 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var rootLayout: LinearLayout
     private lateinit var statusBarSpacer: View
-    private lateinit var navBarSpacer: View
     private lateinit var webView: WebView
+    private lateinit var adBannerContainer: FrameLayout
+    private lateinit var navBarSpacer: View
+    private var adView: AdView? = null
+    @Volatile
+    private var interstitialAd: InterstitialAd? = null
+    private var isLoadingInterstitial: Boolean = false
+    private var isShowingNativeAd: Boolean = false
 
     private val prefs by lazy { getSharedPreferences("status_saver_prefs", MODE_PRIVATE) }
     private val ioExecutor = Executors.newFixedThreadPool(4)
 
-    private val appUrl = "https://status-saver-bxgq.vercel.app"
-    private val appHost = "status-saver-bxgq.vercel.app"
+    private val appUrl = "https://status.vidsaver.in"
+    private val fallbackAppUrl = "https://status-saver-bxgq.vercel.app"
+    private val appHost = "status.vidsaver.in"
+    private val fallbackHost = "status-saver-bxgq.vercel.app"
     private val mediaPrefix = "https://status-media.local/media/"
     private val thumbPrefix = "https://status-media.local/thumb/"
 
@@ -73,6 +94,10 @@ class MainActivity : AppCompatActivity() {
     private var appStartedAtMs: Long = 0L
     private var leftAppAtMs: Long = 0L
     private var isPickingFolder: Boolean = false
+    private var usedFallbackUrl: Boolean = false
+
+    @Volatile
+    private var isNativeBannerLoaded: Boolean = false
 
     @Volatile
     private var cachedStatusesJson: String = "[]"
@@ -140,6 +165,15 @@ class MainActivity : AppCompatActivity() {
             )
         }
 
+        adBannerContainer = FrameLayout(this).apply {
+            setBackgroundColor(Color.WHITE)
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+
         navBarSpacer = View(this).apply {
             setBackgroundColor(Color.WHITE)
             layoutParams = LinearLayout.LayoutParams(
@@ -150,8 +184,11 @@ class MainActivity : AppCompatActivity() {
 
         rootLayout.addView(statusBarSpacer)
         rootLayout.addView(webView)
+        rootLayout.addView(adBannerContainer)
         rootLayout.addView(navBarSpacer)
         setContentView(rootLayout)
+
+        initGoogleAdMob()
 
         // Measure system status bar + cutout once and keep top spacer FIXED so branding never jumps
         ViewCompat.setOnApplyWindowInsetsListener(rootLayout) { _, windowInsets ->
@@ -206,12 +243,28 @@ class MainActivity : AppCompatActivity() {
                 // Allow Google AdSense and embedded ad sub-frames to load cleanly inside WebView
                 if (request?.isForMainFrame == false) return false
                 val uri = request?.url ?: return false
-                if (uri.host == appHost) return false
+                if (uri.host == appHost || uri.host == fallbackHost) return false
                 return try {
                     startActivity(Intent(Intent.ACTION_VIEW, uri))
                     true
                 } catch (_: Exception) {
                     false
+                }
+            }
+
+            override fun onReceivedError(
+                view: WebView?,
+                request: WebResourceRequest?,
+                error: WebResourceError?
+            ) {
+                super.onReceivedError(view, request, error)
+                if (
+                    request?.isForMainFrame == true &&
+                    !usedFallbackUrl &&
+                    request.url?.host == appHost
+                ) {
+                    usedFallbackUrl = true
+                    view?.loadUrl(fallbackAppUrl)
                 }
             }
 
@@ -230,6 +283,7 @@ class MainActivity : AppCompatActivity() {
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
                 pushStatusesAsync()
+                notifyWebBannerState(isNativeBannerLoaded)
             }
         }
 
@@ -251,14 +305,16 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onPause() {
+        adView?.pause()
         super.onPause()
-        if (!isPickingFolder) {
+        if (!isPickingFolder && !isShowingNativeAd) {
             leftAppAtMs = System.currentTimeMillis()
         }
     }
 
     override fun onResume() {
         super.onResume()
+        adView?.resume()
         pushStatusesAsync()
         // Follow-up scan after 700ms so freshly viewed WhatsApp statuses still flushing to storage are never missed
         if (::webView.isInitialized) {
@@ -271,6 +327,11 @@ class MainActivity : AppCompatActivity() {
 
         if (isPickingFolder) {
             isPickingFolder = false
+            return
+        }
+
+        if (isShowingNativeAd) {
+            isShowingNativeAd = false
             return
         }
 
@@ -290,8 +351,144 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        adView?.destroy()
+        adView = null
+        interstitialAd = null
         ioExecutor.shutdownNow()
         super.onDestroy()
+    }
+
+    private fun initGoogleAdMob() {
+        try {
+            MobileAds.initialize(this) {
+                runOnUiThread {
+                    loadNativeBottomBanner()
+                    loadInterstitialAd()
+                }
+            }
+        } catch (_: Exception) {
+            // AdMob unavailable
+        }
+    }
+
+    private fun loadInterstitialAd() {
+        if (isFinishing || isDestroyed || isLoadingInterstitial || interstitialAd != null) return
+        isLoadingInterstitial = true
+        try {
+            InterstitialAd.load(
+                this,
+                ADMOB_INTERSTITIAL_ID,
+                AdRequest.Builder().build(),
+                object : InterstitialAdLoadCallback() {
+                    override fun onAdLoaded(ad: InterstitialAd) {
+                        isLoadingInterstitial = false
+                        interstitialAd = ad
+                    }
+
+                    override fun onAdFailedToLoad(loadAdError: LoadAdError) {
+                        isLoadingInterstitial = false
+                        interstitialAd = null
+                    }
+                }
+            )
+        } catch (_: Exception) {
+            isLoadingInterstitial = false
+            interstitialAd = null
+        }
+    }
+
+    private fun showNativeInterstitialIfReady(): Boolean {
+        val readyAd = interstitialAd
+        if (readyAd == null) {
+            runOnUiThread { loadInterstitialAd() }
+            return false
+        }
+        interstitialAd = null
+        isShowingNativeAd = true
+        runOnUiThread {
+            if (isFinishing || isDestroyed) {
+                isShowingNativeAd = false
+                return@runOnUiThread
+            }
+            readyAd.fullScreenContentCallback = object : FullScreenContentCallback() {
+                override fun onAdShowedFullScreenContent() {
+                    isShowingNativeAd = true
+                }
+
+                override fun onAdDismissedFullScreenContent() {
+                    isShowingNativeAd = false
+                    loadInterstitialAd()
+                }
+
+                override fun onAdFailedToShowFullScreenContent(adError: AdError) {
+                    isShowingNativeAd = false
+                    loadInterstitialAd()
+                }
+            }
+            try {
+                readyAd.show(this@MainActivity)
+            } catch (_: Exception) {
+                isShowingNativeAd = false
+                loadInterstitialAd()
+            }
+        }
+        return true
+    }
+
+    private fun loadNativeBottomBanner() {
+        if (isFinishing || isDestroyed) return
+        try {
+            val density = resources.displayMetrics.density
+            val widthPx = resources.displayMetrics.widthPixels
+            val adWidthDp = maxOf(320, (widthPx / density).toInt())
+            val adaptiveSize =
+                AdSize.getCurrentOrientationAnchoredAdaptiveBannerAdSize(this, adWidthDp)
+
+            val banner = AdView(this).apply {
+                adUnitId = ADMOB_BOTTOM_BANNER_ID
+                setAdSize(adaptiveSize)
+                adListener = object : AdListener() {
+                    override fun onAdLoaded() {
+                        isNativeBannerLoaded = true
+                        adBannerContainer.visibility = View.VISIBLE
+                        notifyWebBannerState(true)
+                    }
+
+                    override fun onAdFailedToLoad(adError: LoadAdError) {
+                        if (!isNativeBannerLoaded) {
+                            adBannerContainer.visibility = View.GONE
+                            notifyWebBannerState(false)
+                        }
+                    }
+                }
+            }
+
+            adView?.destroy()
+            adView = banner
+            adBannerContainer.removeAllViews()
+            adBannerContainer.addView(
+                banner,
+                FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                    Gravity.CENTER_HORIZONTAL
+                )
+            )
+            banner.loadAd(AdRequest.Builder().build())
+        } catch (_: Exception) {
+            isNativeBannerLoaded = false
+            adBannerContainer.visibility = View.GONE
+        }
+    }
+
+    private fun notifyWebBannerState(loaded: Boolean) {
+        if (!::webView.isInitialized) return
+        webView.post {
+            webView.evaluateJavascript(
+                "window.__nativeAdMobBannerLoaded=$loaded;window.dispatchEvent(new CustomEvent('native-admob-banner',{detail:{loaded:$loaded}}));",
+                null
+            )
+        }
     }
 
     /**
@@ -993,11 +1190,19 @@ class MainActivity : AppCompatActivity() {
         fun shareAppLink(title: String, text: String): Boolean {
             return shareAppLinkNatively(title, text)
         }
+
+        @JavascriptInterface
+        fun hasNativeBannerAd(): Boolean = isNativeBannerLoaded
+
+        @JavascriptInterface
+        fun showInterstitialAd(): Boolean = showNativeInterstitialIfReady()
     }
 
     companion object {
+        private const val ADMOB_BOTTOM_BANNER_ID = "ca-app-pub-9124179274908260/9392729034"
+        private const val ADMOB_INTERSTITIAL_ID = "ca-app-pub-9124179274908260/1690653780"
         private const val KEY_TREE_URI = "wa_tree_uri"
         private const val KEY_CACHE_VERSION = "web_cache_ver"
-        private const val CACHE_VERSION = 6
+        private const val CACHE_VERSION = 8
     }
 }

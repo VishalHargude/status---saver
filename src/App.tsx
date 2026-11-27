@@ -103,6 +103,34 @@ export default function App() {
   const [showFullPageAd, setShowFullPageAd] = useState(false);
   const [exitedScreen, setExitedScreen] = useState(false);
   const [adSeed, setAdSeed] = useState<number>(0);
+  const [nativeBannerVisible, setNativeBannerVisible] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    const bridge = window.AndroidStatusBridge;
+    return Boolean(
+      window.__nativeAdMobBannerLoaded ||
+        (bridge && typeof bridge.hasNativeBannerAd === 'function' && bridge.hasNativeBannerAd())
+    );
+  });
+
+  useEffect(() => {
+    const syncNativeBanner = () => {
+      const bridge = typeof window !== 'undefined' ? window.AndroidStatusBridge : undefined;
+      const loaded = Boolean(
+        window.__nativeAdMobBannerLoaded ||
+          (bridge && typeof bridge.hasNativeBannerAd === 'function' && bridge.hasNativeBannerAd())
+      );
+      setNativeBannerVisible(loaded);
+    };
+
+    const handleNativeBannerEvent = (event: Event) => {
+      const custom = event as CustomEvent<{ loaded?: boolean }>;
+      setNativeBannerVisible(Boolean(custom.detail?.loaded));
+    };
+
+    syncNativeBanner();
+    window.addEventListener('native-admob-banner', handleNativeBannerEvent);
+    return () => window.removeEventListener('native-admob-banner', handleNativeBannerEvent);
+  }, []);
 
   const rotateScreenAds = useCallback(() => {
     setAdSeed((prev) => prev + 1);
@@ -125,6 +153,15 @@ export default function App() {
     if (now - lastFullAdAtRef.current < 1200) return;
     lastFullAdAtRef.current = now;
     setAdSeed((prev) => prev + 1);
+
+    // Show real native Google AdMob Interstitial Ad in Android APK when preloaded & ready
+    const bridge = typeof window !== 'undefined' ? window.AndroidStatusBridge : undefined;
+    if (bridge && typeof bridge.showInterstitialAd === 'function') {
+      if (bridge.showInterstitialAd()) {
+        return;
+      }
+    }
+
     setShowFullPageAd(true);
   }, []);
 
@@ -746,7 +783,7 @@ export default function App() {
     [showToast, triggerFullPageAd]
   );
 
-  const appShareUrl = 'https://status-saver-bxgq.vercel.app';
+  const appShareUrl = 'https://status.vidsaver.in';
   const appShareMessage =
     'Save WhatsApp Status Images, Videos & Stickers directly to your phone gallery with Status Saver (Powered by VidSaver.in)!\n\n' +
     appShareUrl;
@@ -1102,7 +1139,11 @@ export default function App() {
                   aria-hidden={!isPaneActive}
                   className="w-1/3 shrink-0 min-h-[65vh]"
                 >
-                  <div className="mx-auto w-full max-w-6xl px-1.5 sm:px-3 py-2 sm:py-3 pb-16">
+                  <div
+                    className={`mx-auto w-full max-w-6xl px-1.5 sm:px-3 py-2 sm:py-3 ${
+                      nativeBannerVisible ? 'pb-4' : 'pb-16'
+                    }`}
+                  >
                     {tabItems.length === 0 ? (
                       hasPermission ? (
                         <div className="mx-auto mt-10 sm:mt-16 max-w-md rounded-3xl border border-[#F5D4BC] bg-white p-6 text-center shadow-xs">
@@ -1228,8 +1269,8 @@ export default function App() {
         </div>
       </div>
 
-      {/* Fixed Bottom Banner Ad Strip — refreshes automatically on every screen change */}
-      {(() => {
+      {/* Fixed Bottom Banner Ad Strip — hidden automatically when native Google AdMob Banner is active */}
+      {!nativeBannerVisible && (() => {
         const bottomAd = getAdCreative(adSeed);
         return (
           <div className="fixed bottom-0 inset-x-0 z-30 border-t border-[#F5D4BC] bg-white pb-safe shadow-[0_-2px_10px_rgba(234,88,12,0.08)]">
@@ -1430,7 +1471,7 @@ export default function App() {
                     await navigator.clipboard.writeText(appShareUrl);
                     showToast('App link copied!');
                   } catch {
-                    showToast('Share: status-saver-bxgq.vercel.app');
+                    showToast('Share: status.vidsaver.in');
                   }
                   setShowShareAppModal(false);
                 }}
