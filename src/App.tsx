@@ -80,7 +80,7 @@ export default function App() {
   const [menuOpen, setMenuOpen] = useState(false);
   const [showAbout, setShowAbout] = useState(false);
   const [showExitModal, setShowExitModal] = useState(false);
-  const [showSendFullPageAd, setShowSendFullPageAd] = useState(false);
+  const [showFullPageAd, setShowFullPageAd] = useState(false);
   const [exitedScreen, setExitedScreen] = useState(false);
   const [adSeed, setAdSeed] = useState<number>(0);
 
@@ -93,7 +93,19 @@ export default function App() {
   const menuRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const lastLiveSignatureRef = useRef<string>('');
+  const hiddenAtRef = useRef<number>(0);
+  const lastFullAdAtRef = useRef<number>(0);
+  const isPickingWebFolderRef = useRef<boolean>(false);
   const isOnline = useOnlineStatus();
+
+  const triggerFullPageAd = useCallback(() => {
+    if (backStateRef.current.showFullPageAd) return;
+    const now = Date.now();
+    if (now - lastFullAdAtRef.current < 1200) return;
+    lastFullAdAtRef.current = now;
+    setAdSeed((prev) => prev + 1);
+    setShowFullPageAd(true);
+  }, []);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -221,15 +233,113 @@ export default function App() {
     return () => window.removeEventListener('resize', updateCols);
   }, []);
 
-  // Intercept Android / Browser Back button to display Exit Ad Confirmation Box
+  // 2-Second Away Revisit Listener: if user leaves app for >= 2s and returns, show 5s full-page circular ad
   useEffect(() => {
-    window.history.pushState({ statusSaverGuard: true }, '');
-    const handlePopState = () => {
+    window.__onAppRevisit = (awayMs: number) => {
+      if (awayMs >= 2000 && !showSplash) {
+        triggerFullPageAd();
+      }
+    };
+
+    const handleVisibilityRevisit = () => {
+      if (document.visibilityState === 'hidden') {
+        if (!isPickingWebFolderRef.current) {
+          hiddenAtRef.current = Date.now();
+        }
+      } else if (document.visibilityState === 'visible') {
+        if (isPickingWebFolderRef.current) {
+          isPickingWebFolderRef.current = false;
+          hiddenAtRef.current = 0;
+          return;
+        }
+        // In Android APK, MainActivity.kt calls __onAppRevisit directly; this handles PWA/browser & backup
+        if (hiddenAtRef.current > 0 && !showSplash) {
+          const awayMs = Date.now() - hiddenAtRef.current;
+          hiddenAtRef.current = 0;
+          if (awayMs >= 2000) {
+            triggerFullPageAd();
+          }
+        }
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityRevisit);
+    return () => {
+      delete window.__onAppRevisit;
+      document.removeEventListener('visibilitychange', handleVisibilityRevisit);
+    };
+  }, [showSplash, triggerFullPageAd]);
+
+  // Keep fresh state snapshot for Android hardware/gesture Back & browser Back
+  const backStateRef = useRef({
+    showFullPageAd,
+    viewerIndex,
+    menuOpen,
+    showAbout,
+    showPermissionPrompt,
+    showExitModal,
+    activeTab,
+  });
+  backStateRef.current = {
+    showFullPageAd,
+    viewerIndex,
+    menuOpen,
+    showAbout,
+    showPermissionPrompt,
+    showExitModal,
+    activeTab,
+  };
+
+  // Bulletproof Back handler: closes viewer/modals step-by-step and NEVER directly exits app
+  useEffect(() => {
+    const handleAppBack = (): boolean => {
+      const s = backStateRef.current;
+      // While 5s full-page ad is active, keep user on the ad until they click "Continue to App"
+      if (s.showFullPageAd) {
+        return true;
+      }
+      if (s.viewerIndex !== null) {
+        setViewerIndex(null);
+        rotateScreenAds();
+        return true;
+      }
+      if (s.menuOpen) {
+        setMenuOpen(false);
+        return true;
+      }
+      if (s.showAbout) {
+        setShowAbout(false);
+        return true;
+      }
+      if (s.showPermissionPrompt) {
+        setShowPermissionPrompt(false);
+        return true;
+      }
+      if (s.showExitModal) {
+        setShowExitModal(false);
+        return true;
+      }
+      if (s.activeTab !== 'images') {
+        setActiveTab('images');
+        return true;
+      }
       rotateScreenAds();
       setShowExitModal(true);
+      return true;
+    };
+
+    window.__handleAppBack = handleAppBack;
+    window.history.pushState({ statusSaverGuard: true }, '');
+
+    const handlePopState = () => {
+      handleAppBack();
+      window.history.pushState({ statusSaverGuard: true }, '');
     };
     window.addEventListener('popstate', handlePopState);
-    return () => window.removeEventListener('popstate', handlePopState);
+    return () => {
+      delete window.__handleAppBack;
+      window.removeEventListener('popstate', handlePopState);
+    };
   }, [rotateScreenAds]);
 
   // Close 3-dots dropdown on outside click
@@ -266,7 +376,9 @@ export default function App() {
 
     // 3. File System Directory Picker where supported
     if (supportsAutoFolderAccess()) {
+      isPickingWebFolderRef.current = true;
       const picked = await pickWhatsAppStatusesFolder();
+      isPickingWebFolderRef.current = false;
       if (picked) {
         setWaFolderHandle(picked);
         setHasPermission(true);
@@ -285,6 +397,7 @@ export default function App() {
 
     // 4. Mobile browser fallback multi-file picker
     setShowPermissionPrompt(false);
+    isPickingWebFolderRef.current = true;
     fileInputRef.current?.click();
   }, [waFolderHandle, syncFromHandle, applyLiveStatuses, showToast]);
 
@@ -429,10 +542,9 @@ export default function App() {
       showToast(
         status === 'shared' ? 'Share opened' : 'Saved to Gallery — ready to share!'
       );
-      rotateScreenAds();
-      setShowSendFullPageAd(true);
+      triggerFullPageAd();
     },
-    [showToast, rotateScreenAds]
+    [showToast, triggerFullPageAd]
   );
 
   const handleReshare = useCallback(
@@ -443,10 +555,9 @@ export default function App() {
           ? 'Select WhatsApp → My Status to repost!'
           : 'Saved to Gallery — open WhatsApp Status to post!'
       );
-      rotateScreenAds();
-      setShowSendFullPageAd(true);
+      triggerFullPageAd();
     },
-    [showToast, rotateScreenAds]
+    [showToast, triggerFullPageAd]
   );
 
   const handleShareApp = useCallback(async () => {
@@ -474,11 +585,14 @@ export default function App() {
 
   const handleStayInApp = () => {
     setShowExitModal(false);
-    window.history.pushState({ statusSaverGuard: true }, '');
   };
 
   const handleConfirmExit = () => {
     setShowExitModal(false);
+    if (window.AndroidStatusBridge?.exitApp) {
+      window.AndroidStatusBridge.exitApp();
+      return;
+    }
     setExitedScreen(true);
   };
 
@@ -542,156 +656,158 @@ export default function App() {
       {/* Bhagwa Launch Splash with WhatsApp Status Logo */}
       {showSplash && <LaunchSplash onComplete={() => setShowSplash(false)} />}
 
-      {/* Compact Bhagwa Saffron Top App Bar */}
-      <header className="sticky top-0 z-30 bg-gradient-to-r from-[#D9480F] via-[#EA580C] to-[#F97316] text-white shadow-sm">
-        <div className="mx-auto flex h-13 max-w-6xl items-center justify-between gap-4 px-3 sm:px-5">
-          {/* Zone 1: Compact Status Saver Logo + Title + Powered by VidSaver.in */}
-          <button
-            type="button"
-            onClick={() => setActiveTab('images')}
-            className="inline-flex min-w-0 items-center gap-2.5 cursor-pointer text-left"
-          >
-            <AppLogo size="sm" variant="on-saffron" />
-            <span className="flex min-w-0 flex-col leading-none">
-              <span className="truncate text-[15px] sm:text-[17px] font-bold tracking-wide text-white leading-tight">
-                Status Saver
+      {/* Sticky Top Branding Bar + Mobile Category Tabs — starts cleanly right below phone top status icons */}
+      <div className="sticky top-0 z-30 shadow-sm">
+        <header className="bg-gradient-to-r from-[#D9480F] via-[#EA580C] to-[#F97316] text-white pt-[env(safe-area-inset-top)]">
+          <div className="mx-auto flex h-13 max-w-6xl items-center justify-between gap-4 px-3 sm:px-5">
+            {/* Zone 1: Compact Status Saver Logo + Title + Powered by VidSaver.in */}
+            <button
+              type="button"
+              onClick={() => setActiveTab('images')}
+              className="inline-flex min-w-0 items-center gap-2.5 cursor-pointer text-left"
+            >
+              <AppLogo size="sm" variant="on-saffron" />
+              <span className="flex min-w-0 flex-col leading-none">
+                <span className="truncate text-[15px] sm:text-[17px] font-bold tracking-wide text-white leading-tight">
+                  Status Saver
+                </span>
+                <span className="text-[10px] font-normal text-white/85 leading-none mt-1 truncate">
+                  Powered by VidSaver.in
+                </span>
               </span>
-              <span className="text-[10px] font-normal text-white/85 leading-none mt-1 truncate">
-                Powered by VidSaver.in
-              </span>
-            </span>
-          </button>
+            </button>
 
-          {/* Zone 2: Desktop Category Tabs (Images · Videos · Stickers) */}
-          <nav
-            aria-label="Status categories"
-            className="hidden md:flex items-center gap-7 text-sm font-semibold"
-          >
-            {tabs.map(({ key, label, Icon }) => (
-              <button
-                key={key}
-                type="button"
-                onClick={() => {
-                  setActiveTab(key);
-                  setViewerIndex(null);
-                  rotateScreenAds();
-                }}
-                className={`relative inline-flex items-center gap-1.5 py-3.5 transition-opacity whitespace-nowrap shrink-0 cursor-pointer ${
-                  activeTab === key
-                    ? 'text-white opacity-100'
-                    : 'text-white/80 hover:text-white'
-                }`}
-              >
-                <Icon className="h-4 w-4 shrink-0" />
-                <span>{label}</span>
-                {activeTab === key && (
-                  <span className="absolute inset-x-0 bottom-0 h-[3px] rounded-t-full bg-white" />
-                )}
-              </button>
-            ))}
-          </nav>
-
-          {/* Zone 3: PWA Install + Right-side 3-Dots Menu */}
-          <div className="flex items-center gap-1.5 shrink-0">
-            <PWAInstallButton />
-
-            <div className="relative" ref={menuRef}>
-              <button
-                type="button"
-                onClick={() => setMenuOpen((o) => !o)}
-                aria-label="More options"
-                aria-expanded={menuOpen}
-                className="flex h-10 w-10 items-center justify-center rounded-full text-white hover:bg-white/20 transition-colors cursor-pointer"
-              >
-                <MoreVertical className="h-5 w-5" />
-              </button>
-
-              {menuOpen && (
-                <div
-                  role="menu"
-                  className="absolute right-0 mt-1.5 w-52 overflow-hidden rounded-2xl bg-white text-[#1C1410] shadow-xl border border-[#F5DFCE] py-1.5 z-40"
+            {/* Zone 2: Desktop Category Tabs (Images · Videos · Stickers) */}
+            <nav
+              aria-label="Status categories"
+              className="hidden md:flex items-center gap-7 text-sm font-semibold"
+            >
+              {tabs.map(({ key, label, Icon }) => (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => {
+                    setActiveTab(key);
+                    setViewerIndex(null);
+                    rotateScreenAds();
+                  }}
+                  className={`relative inline-flex items-center gap-1.5 py-3.5 transition-opacity whitespace-nowrap shrink-0 cursor-pointer ${
+                    activeTab === key
+                      ? 'text-white opacity-100'
+                      : 'text-white/80 hover:text-white'
+                  }`}
                 >
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={handleRequestFolderPermission}
-                    className="flex w-full items-center gap-2.5 px-4 py-2.5 text-left text-sm font-semibold hover:bg-[#FFF5EC] transition-colors cursor-pointer"
-                  >
-                    <FolderOpen className="h-4 w-4 text-[#EA580C]" />
-                    <span>Folder Permission</span>
-                  </button>
+                  <Icon className="h-4 w-4 shrink-0" />
+                  <span>{label}</span>
+                  {activeTab === key && (
+                    <span className="absolute inset-x-0 bottom-0 h-[3px] rounded-t-full bg-white" />
+                  )}
+                </button>
+              ))}
+            </nav>
 
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={handleShareApp}
-                    className="flex w-full items-center gap-2.5 px-4 py-2.5 text-left text-sm font-semibold hover:bg-[#FFF5EC] transition-colors cursor-pointer"
-                  >
-                    <Share2 className="h-4 w-4 text-[#EA580C]" />
-                    <span>Share App</span>
-                  </button>
+            {/* Zone 3: PWA Install + Right-side 3-Dots Menu */}
+            <div className="flex items-center gap-1.5 shrink-0">
+              <PWAInstallButton />
 
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setMenuOpen(false);
-                      setShowAbout(true);
-                    }}
-                    className="flex w-full items-center gap-2.5 px-4 py-2.5 text-left text-sm font-semibold hover:bg-[#FFF5EC] transition-colors cursor-pointer"
-                  >
-                    <Info className="h-4 w-4 text-[#EA580C]" />
-                    <span>About Us</span>
-                  </button>
+              <div className="relative" ref={menuRef}>
+                <button
+                  type="button"
+                  onClick={() => setMenuOpen((o) => !o)}
+                  aria-label="More options"
+                  aria-expanded={menuOpen}
+                  className="flex h-10 w-10 items-center justify-center rounded-full text-white hover:bg-white/20 transition-colors cursor-pointer"
+                >
+                  <MoreVertical className="h-5 w-5" />
+                </button>
 
-                  <div className="my-1 border-t border-[#F5E6DA]" />
-
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setMenuOpen(false);
-                      rotateScreenAds();
-                      setShowExitModal(true);
-                    }}
-                    className="flex w-full items-center gap-2.5 px-4 py-2.5 text-left text-sm font-semibold text-[#C2410C] hover:bg-[#FFF5EC] transition-colors cursor-pointer"
+                {menuOpen && (
+                  <div
+                    role="menu"
+                    className="absolute right-0 mt-1.5 w-52 overflow-hidden rounded-2xl bg-white text-[#1C1410] shadow-xl border border-[#F5DFCE] py-1.5 z-40"
                   >
-                    <LogOut className="h-4 w-4" />
-                    <span>Exit App</span>
-                  </button>
-                </div>
-              )}
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={handleRequestFolderPermission}
+                      className="flex w-full items-center gap-2.5 px-4 py-2.5 text-left text-sm font-semibold hover:bg-[#FFF5EC] transition-colors cursor-pointer"
+                    >
+                      <FolderOpen className="h-4 w-4 text-[#EA580C]" />
+                      <span>Folder Permission</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={handleShareApp}
+                      className="flex w-full items-center gap-2.5 px-4 py-2.5 text-left text-sm font-semibold hover:bg-[#FFF5EC] transition-colors cursor-pointer"
+                    >
+                      <Share2 className="h-4 w-4 text-[#EA580C]" />
+                      <span>Share App</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        setShowAbout(true);
+                      }}
+                      className="flex w-full items-center gap-2.5 px-4 py-2.5 text-left text-sm font-semibold hover:bg-[#FFF5EC] transition-colors cursor-pointer"
+                    >
+                      <Info className="h-4 w-4 text-[#EA580C]" />
+                      <span>About Us</span>
+                    </button>
+
+                    <div className="my-1 border-t border-[#F5E6DA]" />
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        rotateScreenAds();
+                        setShowExitModal(true);
+                      }}
+                      className="flex w-full items-center gap-2.5 px-4 py-2.5 text-left text-sm font-semibold text-[#C2410C] hover:bg-[#FFF5EC] transition-colors cursor-pointer"
+                    >
+                      <LogOut className="h-4 w-4" />
+                      <span>Exit App</span>
+                    </button>
+                  </div>
+                )}
+              </div>
             </div>
           </div>
-        </div>
-      </header>
+        </header>
 
-      {/* Mobile Icon + Label Category Bar (Images · Videos · Stickers) */}
-      <div className="md:hidden sticky top-13 z-20 bg-[#EA580C] text-white shadow-xs">
-        <div className="grid grid-cols-3">
-          {tabs.map(({ key, label, Icon }) => {
-            const active = activeTab === key;
-            return (
-              <button
-                key={key}
-                type="button"
-                onClick={() => {
-                  setActiveTab(key);
-                  setViewerIndex(null);
-                  rotateScreenAds();
-                }}
-                className={`relative flex items-center justify-center gap-1.5 min-h-[42px] px-1 text-xs font-bold transition-opacity whitespace-nowrap cursor-pointer ${
-                  active ? 'text-white opacity-100' : 'text-white/75'
-                }`}
-              >
-                <Icon className="h-3.5 w-3.5 shrink-0" />
-                <span>{label}</span>
-                {active && (
-                  <span className="absolute inset-x-4 bottom-0 h-[3px] rounded-t-full bg-white" />
-                )}
-              </button>
-            );
-          })}
+        {/* Mobile Icon + Label Category Bar (Images · Videos · Stickers) */}
+        <div className="md:hidden bg-[#EA580C] text-white">
+          <div className="grid grid-cols-3">
+            {tabs.map(({ key, label, Icon }) => {
+              const active = activeTab === key;
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => {
+                    setActiveTab(key);
+                    setViewerIndex(null);
+                    rotateScreenAds();
+                  }}
+                  className={`relative flex items-center justify-center gap-1.5 min-h-[42px] px-1 text-xs font-bold transition-opacity whitespace-nowrap cursor-pointer ${
+                    active ? 'text-white opacity-100' : 'text-white/75'
+                  }`}
+                >
+                  <Icon className="h-3.5 w-3.5 shrink-0" />
+                  <span>{label}</span>
+                  {active && (
+                    <span className="absolute inset-x-4 bottom-0 h-[3px] rounded-t-full bg-white" />
+                  )}
+                </button>
+              );
+            })}
+          </div>
         </div>
       </div>
 
@@ -939,7 +1055,7 @@ export default function App() {
         </div>
       )}
 
-      {/* Fullscreen Viewer + Full-Screen Zoom + Rotating Ads */}
+      {/* Fullscreen Viewer + Smooth 3-Slide Swipe + 5-Scroll Ad */}
       {viewerIndex !== null && (
         <StatusViewerModal
           items={activeItems}
@@ -947,11 +1063,13 @@ export default function App() {
           adSeed={adSeed}
           savedIds={savedIdSet}
           savingId={savingId}
+          isFullPageAdOpen={showFullPageAd}
           onClose={() => {
             setViewerIndex(null);
             rotateScreenAds();
           }}
           onNavigate={(nextIdx) => setViewerIndex(nextIdx)}
+          onTriggerFullPageAd={triggerFullPageAd}
           onSave={handleSaveToGallery}
           onShare={handleShare}
           onReshare={handleReshare}
@@ -975,12 +1093,13 @@ export default function App() {
         />
       )}
 
-      {/* Full-Page Ad shown ONLY after sending / sharing a status */}
-      {showSendFullPageAd && (
+      {/* Full-Page 5s Circular Countdown Ad (5 scrolls · 2s revisit · status share/reshare) */}
+      {showFullPageAd && (
         <RevisitAdModal
           adSeed={adSeed}
+          durationSeconds={5}
           onComplete={() => {
-            setShowSendFullPageAd(false);
+            setShowFullPageAd(false);
             rotateScreenAds();
           }}
         />

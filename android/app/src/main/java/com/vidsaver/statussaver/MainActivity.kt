@@ -5,6 +5,7 @@ import android.content.ContentValues
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Color
 import android.graphics.Point
 import android.media.MediaMetadataRetriever
 import android.net.Uri
@@ -14,6 +15,8 @@ import android.os.Environment
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.view.View
+import android.view.ViewGroup
+import android.view.WindowManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -21,10 +24,15 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.LinearLayout
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.FileProvider
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
@@ -36,14 +44,19 @@ import java.util.concurrent.Executors
 
 /**
  * Status Saver — Ultra-Fast Native Android Standalone APK
- * - Single-cursor DocumentsContract SAF scan on background thread
- * - Reliable Android 10–15 Video & Photo thumbnails (ParcelFileDescriptor + DocumentsContract thumbnail)
- * - Full HTTP 206 Partial Content Range streaming for instant <video> preview & playback
- * - Direct MediaStore gallery save + FileProvider WhatsApp Share/Reshare
+ * - Clean system status-bar inset spacer on normal screen (branding starts right below phone icons)
+ * - True immersive fullscreen mode while viewing images/videos (hides top phone icons cleanly)
+ * - Deterministic JS Back-stack delegation (never exits app directly on Back press)
+ * - 2-second app background/revisit detection for 5-second full-page circular countdown ad
+ * - Single-cursor DocumentsContract SAF scan + fast disk-cached photo/video thumbnails + HTTP 206 streaming
  */
 class MainActivity : AppCompatActivity() {
 
+    private lateinit var rootLayout: LinearLayout
+    private lateinit var statusBarSpacer: View
+    private lateinit var navBarSpacer: View
     private lateinit var webView: WebView
+
     private val prefs by lazy { getSharedPreferences("status_saver_prefs", MODE_PRIVATE) }
     private val ioExecutor = Executors.newFixedThreadPool(3)
 
@@ -51,6 +64,12 @@ class MainActivity : AppCompatActivity() {
     private val appHost = "status-saver-bxgq.vercel.app"
     private val mediaPrefix = "https://status-media.local/media/"
     private val thumbPrefix = "https://status-media.local/thumb/"
+
+    private var lastTopInset: Int = 0
+    private var lastBottomInset: Int = 0
+    private var isFullscreenMode: Boolean = false
+    private var leftAppAtMs: Long = 0L
+    private var isPickingFolder: Boolean = false
 
     @Volatile
     private var cachedStatusesJson: String = "[]"
@@ -75,9 +94,75 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        webView = WebView(this)
-        webView.setLayerType(View.LAYER_TYPE_HARDWARE, null)
-        setContentView(webView)
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
+
+        val saffronColor = Color.parseColor("#EA580C")
+        @Suppress("DEPRECATION")
+        window.statusBarColor = Color.TRANSPARENT
+        @Suppress("DEPRECATION")
+        window.navigationBarColor = Color.TRANSPARENT
+
+        // Vertical layout: [Bhagwa Status Bar Spacer] -> [WebView] -> [Bottom Nav Spacer]
+        rootLayout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(saffronColor)
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        }
+
+        statusBarSpacer = View(this).apply {
+            setBackgroundColor(saffronColor)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                0
+            )
+        }
+
+        webView = WebView(this).apply {
+            setLayerType(View.LAYER_TYPE_HARDWARE, null)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                0,
+                1f
+            )
+        }
+
+        navBarSpacer = View(this).apply {
+            setBackgroundColor(Color.WHITE)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                0
+            )
+        }
+
+        rootLayout.addView(statusBarSpacer)
+        rootLayout.addView(webView)
+        rootLayout.addView(navBarSpacer)
+        setContentView(rootLayout)
+
+        // Apply exact system bar insets so normal UI always begins strictly BELOW the phone's top icons
+        ViewCompat.setOnApplyWindowInsetsListener(rootLayout) { _, windowInsets ->
+            val topBars = windowInsets.getInsetsIgnoringVisibility(
+                WindowInsetsCompat.Type.statusBars() or WindowInsetsCompat.Type.displayCutout()
+            )
+            val navBars = windowInsets.getInsets(WindowInsetsCompat.Type.navigationBars())
+            if (topBars.top > 0) {
+                lastTopInset = topBars.top
+            }
+            lastBottomInset = navBars.bottom
+            updateSpacerHeights()
+            WindowInsetsCompat.CONSUMED
+        }
+
+        applyFullscreenMode(false)
 
         webView.settings.apply {
             javaScriptEnabled = true
@@ -89,7 +174,7 @@ class MainActivity : AppCompatActivity() {
             mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
         }
 
-        // Clear any stale cached HTML/JS from older app installs once on launch
+        // Clear stale cached HTML/JS from older installs on launch
         webView.clearCache(true)
         webView.webChromeClient = WebChromeClient()
         webView.addJavascriptInterface(StatusBridge(), "AndroidStatusBridge")
@@ -127,13 +212,12 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        // Never exit the app directly on hardware/gesture Back press; delegate to in-app Back handler
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                if (webView.canGoBack()) {
-                    webView.goBack()
-                } else {
+                if (::webView.isInitialized) {
                     webView.evaluateJavascript(
-                        "window.dispatchEvent(new PopStateEvent('popstate'));",
+                        "window.__handleAppBack && window.__handleAppBack();",
                         null
                     )
                 }
@@ -145,9 +229,38 @@ class MainActivity : AppCompatActivity() {
         webView.loadUrl(appUrl)
     }
 
+    override fun onPause() {
+        super.onPause()
+        if (!isPickingFolder) {
+            leftAppAtMs = System.currentTimeMillis()
+        }
+    }
+
     override fun onResume() {
         super.onResume()
         pushStatusesAsync()
+        applyFullscreenMode(isFullscreenMode)
+
+        val leftAt = leftAppAtMs
+        leftAppAtMs = 0L
+
+        if (isPickingFolder) {
+            isPickingFolder = false
+            return
+        }
+
+        // If user left the app for >= 2 seconds and came back, trigger the 5-second full-page revisit ad
+        if (leftAt > 0L) {
+            val awayMs = System.currentTimeMillis() - leftAt
+            if (awayMs >= 2000L && ::webView.isInitialized) {
+                webView.post {
+                    webView.evaluateJavascript(
+                        "window.__onAppRevisit && window.__onAppRevisit($awayMs);",
+                        null
+                    )
+                }
+            }
+        }
     }
 
     override fun onDestroy() {
@@ -155,7 +268,42 @@ class MainActivity : AppCompatActivity() {
         super.onDestroy()
     }
 
+    private fun updateSpacerHeights() {
+        val targetTop = if (isFullscreenMode) 0 else lastTopInset
+        val topParams = statusBarSpacer.layoutParams
+        if (topParams.height != targetTop) {
+            topParams.height = targetTop
+            statusBarSpacer.layoutParams = topParams
+        }
+
+        val bottomParams = navBarSpacer.layoutParams
+        if (bottomParams.height != lastBottomInset) {
+            bottomParams.height = lastBottomInset
+            navBarSpacer.layoutParams = bottomParams
+        }
+        navBarSpacer.setBackgroundColor(
+            if (isFullscreenMode) Color.parseColor("#FFFFFF") else Color.WHITE
+        )
+    }
+
+    private fun applyFullscreenMode(enabled: Boolean) {
+        isFullscreenMode = enabled
+        val controller = WindowCompat.getInsetsController(window, window.decorView)
+        controller.systemBarsBehavior =
+            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        controller.isAppearanceLightStatusBars = false
+        controller.isAppearanceLightNavigationBars = true
+
+        if (enabled) {
+            controller.hide(WindowInsetsCompat.Type.statusBars())
+        } else {
+            controller.show(WindowInsetsCompat.Type.statusBars())
+        }
+        updateSpacerHeights()
+    }
+
     private fun openWhatsAppStatusesPermission() {
+        isPickingFolder = true
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
             addFlags(
                 Intent.FLAG_GRANT_READ_URI_PERMISSION or
@@ -266,7 +414,6 @@ class MainActivity : AppCompatActivity() {
 
     /**
      * Generates and disk-caches fast (~15KB) 360px JPEG thumbnails for BOTH photos & videos.
-     * Uses ParcelFileDescriptor + DocumentsContract.getDocumentThumbnail for 100% Android 10–15 SAF reliability.
      */
     private fun serveFastThumbnail(url: String): WebResourceResponse {
         val headers = mapOf(
@@ -299,7 +446,6 @@ class MainActivity : AppCompatActivity() {
                 return WebResourceResponse("image/jpeg", "UTF-8", 200, "OK", headers, FileInputStream(cacheFile))
             }
 
-            // Never return video/mp4 bytes to an <img> thumbnail request; return 404 so UI falls back to <video>
             if (mime.startsWith("video/")) {
                 WebResourceResponse("text/plain", "UTF-8", 404, "Not Found", headers, ByteArrayInputStream(ByteArray(0)))
             } else {
@@ -312,7 +458,6 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun extractVideoThumbnail(fileUri: Uri): Bitmap? {
-        // Method 1: MediaMetadataRetriever with ParcelFileDescriptor (most reliable for SAF .Statuses on Android 11–15)
         val retriever = MediaMetadataRetriever()
         try {
             contentResolver.openFileDescriptor(fileUri, "r")?.use { pfd ->
@@ -323,7 +468,7 @@ class MainActivity : AppCompatActivity() {
                 if (frame != null) return scaleDown(frame, 420)
             }
         } catch (_: Exception) {
-            // Try Method 2 below
+            // Try DocumentsContract thumbnail below
         } finally {
             try {
                 retriever.release()
@@ -331,7 +476,6 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        // Method 2: Android system DocumentsContract thumbnail provider
         return try {
             val sysThumb = DocumentsContract.getDocumentThumbnail(
                 contentResolver,
@@ -614,6 +758,16 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun refreshStatuses() {
             pushStatusesAsync()
+        }
+
+        @JavascriptInterface
+        fun setFullscreenMode(enabled: Boolean) {
+            runOnUiThread { applyFullscreenMode(enabled) }
+        }
+
+        @JavascriptInterface
+        fun exitApp() {
+            runOnUiThread { finishAffinity() }
         }
 
         @JavascriptInterface

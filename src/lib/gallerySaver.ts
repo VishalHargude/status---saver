@@ -22,6 +22,8 @@ declare global {
       requestFolderPermission?: () => void;
       refreshStatuses?: () => void;
       hasFolderPermission?: () => boolean;
+      setFullscreenMode?: (enabled: boolean) => void;
+      exitApp?: () => void;
       saveStatusToGallery?: (virtualUrl: string, filename: string, mimeType: string) => boolean;
       shareStatus?: (
         virtualUrl: string,
@@ -30,6 +32,8 @@ declare global {
         whatsappOnly: boolean
       ) => boolean;
     };
+    __handleAppBack?: () => boolean;
+    __onAppRevisit?: (awayMs: number) => void;
   }
   interface FileSystemDirectoryHandle {
     queryPermission?: (descriptor?: { mode?: 'read' | 'readwrite' }) => Promise<PermissionState>;

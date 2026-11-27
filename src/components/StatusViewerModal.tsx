@@ -26,15 +26,18 @@ interface StatusViewerModalProps {
   adSeed?: number;
   savedIds: Set<string>;
   savingId: string | null;
+  isFullPageAdOpen: boolean;
   onClose: () => void;
   onNavigate: (nextIndex: number) => void;
+  onTriggerFullPageAd: () => void;
   onSave: (item: StatusItem) => void;
   onShare: (item: StatusItem) => void;
   onReshare: (item: StatusItem) => void;
 }
 
-const AD_DURATION_SECONDS = 5;
-const ITEMS_PER_AD = 4;
+const SWIPES_PER_FULL_AD = 5;
+const SLIDE_GAP_PX = 16;
+const SWIPE_ANIM_MS = 260;
 const MIN_ZOOM = 1;
 const MAX_ZOOM = 4;
 const SWIPE_HINT_KEY = 'status_saver_swipe_hint_seen_v1';
@@ -55,29 +58,31 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
   adSeed = 0,
   savedIds,
   savingId,
+  isFullPageAdOpen,
   onClose,
   onNavigate,
+  onTriggerFullPageAd,
   onSave,
   onShare,
   onReshare,
 }) => {
   const item = items[activeIndex];
+  const prevItem = activeIndex > 0 ? items[activeIndex - 1] : null;
+  const nextItem = activeIndex < items.length - 1 ? items[activeIndex + 1] : null;
 
-  // Open photo/video immediately; show 5s interstitial ad only after every 4 right-swipes
-  const [adActive, setAdActive] = useState<boolean>(false);
-  const [adSecondsLeft, setAdSecondsLeft] = useState<number>(AD_DURATION_SECONDS);
   const [viewerAdTick, setViewerAdTick] = useState<number>(0);
   const [menuOpen, setMenuOpen] = useState<boolean>(false);
   const [isPlaying, setIsPlaying] = useState<boolean>(true);
   const [videoElapsed, setVideoElapsed] = useState<number>(0);
 
-  // Zoom & Pan state for images and stickers
+  // Zoom, Pan & Smooth 3-Slide Carousel state
   const [zoom, setZoom] = useState<number>(1);
   const [pan, setPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
-  const [swipeOffsetX, setSwipeOffsetX] = useState<number>(0);
+  const [dragX, setDragX] = useState<number>(0);
+  const [trackTransition, setTrackTransition] = useState<boolean>(false);
   const [isDragging, setIsDragging] = useState<boolean>(false);
 
-  // One-time swipe discovery cue (shown only once when user first opens any media)
+  // One-time swipe discovery hint
   const [showSwipeHint, setShowSwipeHint] = useState<boolean>(() => {
     if (items.length <= 1) return false;
     try {
@@ -88,22 +93,53 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
   });
 
   const stageRef = useRef<HTMLDivElement | null>(null);
-  const stepsSinceLastAdRef = useRef<number>(0);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const swipesSinceAdRef = useRef<number>(0);
+  const isAnimatingRef = useRef<boolean>(false);
+  const swipeTimerRef = useRef<number | null>(null);
   const pinchStartDistRef = useRef<number | null>(null);
   const pinchStartZoomRef = useRef<number>(1);
-  const dragStartRef = useRef<{ x: number; y: number; panX: number; panY: number } | null>(null);
+  const dragStartRef = useRef<{
+    x: number;
+    y: number;
+    panX: number;
+    panY: number;
+    time: number;
+    axis: 'none' | 'x' | 'y';
+  } | null>(null);
   const lastTapTimeRef = useRef<number>(0);
+
+  // Hide phone top system status bar icons while viewing image/video, restore cleanly on close
+  useEffect(() => {
+    window.AndroidStatusBridge?.setFullscreenMode?.(true);
+    return () => {
+      if (swipeTimerRef.current) window.clearTimeout(swipeTimerRef.current);
+      window.AndroidStatusBridge?.setFullscreenMode?.(false);
+    };
+  }, []);
+
+  // Pause/resume active <video> automatically when a full-page ad opens/closes
+  useEffect(() => {
+    const vid = videoRef.current;
+    if (!vid) return;
+    if (isFullPageAdOpen) {
+      vid.pause();
+    } else if (vid.paused) {
+      vid.play().catch(() => {
+        // Ignore autoplay restriction if user paused
+      });
+    }
+  }, [isFullPageAdOpen]);
 
   const dismissSwipeHint = useCallback(() => {
     setShowSwipeHint(false);
     try {
       localStorage.setItem(SWIPE_HINT_KEY, '1');
     } catch {
-      // ignore storage errors
+      // ignore
     }
   }, []);
 
-  // Mark one-time swipe hint seen and auto-fade after ~2.6s
   useEffect(() => {
     if (!showSwipeHint) return;
     try {
@@ -118,56 +154,54 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
   const resetZoom = useCallback(() => {
     setZoom(1);
     setPan({ x: 0, y: 0 });
-    setSwipeOffsetX(0);
   }, []);
 
-  const goToIndex = useCallback(
-    (nextIndex: number, _countTowardsAd: boolean) => {
-      if (nextIndex < 0 || nextIndex >= items.length) return;
+  // Smoothly animate the 3-slide carousel track to prev/next, then swap activeIndex with zero flicker
+  const animateToSlide = useCallback(
+    (direction: 'next' | 'prev') => {
+      if (isAnimatingRef.current || isFullPageAdOpen) return;
+      const targetIndex = direction === 'next' ? activeIndex + 1 : activeIndex - 1;
+      if (targetIndex < 0 || targetIndex >= items.length) {
+        setTrackTransition(true);
+        setDragX(0);
+        return;
+      }
 
+      const stageW = stageRef.current?.clientWidth || window.innerWidth;
+      const targetOffset = direction === 'next' ? -(stageW + SLIDE_GAP_PX) : stageW + SLIDE_GAP_PX;
+
+      isAnimatingRef.current = true;
       dismissSwipeHint();
-      setViewerAdTick((t) => t + 1);
-      setMenuOpen(false);
-      setVideoElapsed(0);
-      setIsPlaying(true);
-      resetZoom();
-      onNavigate(nextIndex);
+      setIsDragging(false);
+      setTrackTransition(true);
+      setDragX(targetOffset);
+
+      if (swipeTimerRef.current) window.clearTimeout(swipeTimerRef.current);
+      swipeTimerRef.current = window.setTimeout(() => {
+        setTrackTransition(false);
+        setDragX(0);
+        setViewerAdTick((t) => t + 1);
+        setMenuOpen(false);
+        setVideoElapsed(0);
+        setIsPlaying(true);
+        resetZoom();
+        onNavigate(targetIndex);
+        isAnimatingRef.current = false;
+
+        // Trigger full-page ad after every 5 scrolls/swipes
+        swipesSinceAdRef.current += 1;
+        if (swipesSinceAdRef.current >= SWIPES_PER_FULL_AD) {
+          swipesSinceAdRef.current = 0;
+          onTriggerFullPageAd();
+        }
+      }, SWIPE_ANIM_MS);
     },
-    [items.length, onNavigate, resetZoom, dismissSwipeHint]
+    [activeIndex, items.length, isFullPageAdOpen, dismissSwipeHint, resetZoom, onNavigate, onTriggerFullPageAd]
   );
 
-  const goNextRight = useCallback(() => {
-    if (items.length <= 1) return;
-    const nextIdx = (activeIndex + 1) % items.length;
-    goToIndex(nextIdx, true);
-  }, [activeIndex, items.length, goToIndex]);
-
-  const goPrevLeft = useCallback(() => {
-    if (activeIndex <= 0) return;
-    goToIndex(activeIndex - 1, false);
-  }, [activeIndex, goToIndex]);
-
-  // 5-second Interstitial Ad countdown (runs only after every 4 right-swipes)
+  // Fallback timer for non-real video items
   useEffect(() => {
-    if (!adActive) return;
-
-    const interval = window.setInterval(() => {
-      setAdSecondsLeft((prev) => {
-        if (prev <= 1) {
-          window.clearInterval(interval);
-          setAdActive(false);
-          return 0;
-        }
-        return prev - 1;
-      });
-    }, 1000);
-
-    return () => window.clearInterval(interval);
-  }, [adActive]);
-
-  // Video status playback timer (pauses if user opens + action menu)
-  useEffect(() => {
-    if (!item || item.kind !== 'video' || item.isRealVideo || adActive || menuOpen || !isPlaying) {
+    if (!item || item.kind !== 'video' || item.isRealVideo || isFullPageAdOpen || menuOpen || !isPlaying) {
       return;
     }
     const total = item.durationSec || 15;
@@ -175,35 +209,30 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
       setVideoElapsed((prev) => (prev + 0.25 >= total ? 0 : prev + 0.25));
     }, 250);
     return () => window.clearInterval(timer);
-  }, [item, adActive, menuOpen, isPlaying]);
+  }, [item, isFullPageAdOpen, menuOpen, isPlaying]);
 
   // Keyboard shortcuts
   useEffect(() => {
     const handleKey = (e: KeyboardEvent) => {
+      if (isFullPageAdOpen) return;
       if (e.key === 'Escape') onClose();
-      if (adActive) return;
-      if (e.key === 'ArrowLeft') goPrevLeft();
-      if (e.key === 'ArrowRight') goNextRight();
+      if (e.key === 'ArrowLeft') animateToSlide('prev');
+      if (e.key === 'ArrowRight') animateToSlide('next');
     };
     window.addEventListener('keydown', handleKey);
     return () => window.removeEventListener('keydown', handleKey);
-  }, [adActive, goPrevLeft, goNextRight, onClose]);
+  }, [isFullPageAdOpen, animateToSlide, onClose]);
 
   if (!item) return null;
 
   const isSaved = savedIds.has(item.id);
   const isSaving = savingId === item.id;
-  const isSticker = item.kind === 'sticker';
   const isVideo = item.kind === 'video';
   const canZoom = !isVideo;
-  const adProgressPct = ((AD_DURATION_SECONDS - adSecondsLeft) / AD_DURATION_SECONDS) * 100;
   const videoTotal = item.durationSec || 15;
   const videoPct = Math.min(100, (videoElapsed / videoTotal) * 100);
   const viewerBottomAd = getAdCreative(adSeed + viewerAdTick + 1);
-  const viewerInterstitialAd = getAdCreative(adSeed + viewerAdTick + 3);
 
-  // Strict mathematical pan clamping based on actual full-screen stage size
-  // Guarantees edges & corners NEVER expose empty gaps at any zoom level
   const clampPan = (x: number, y: number, currentZoom: number) => {
     if (currentZoom <= 1.001) return { x: 0, y: 0 };
     const rect = stageRef.current?.getBoundingClientRect();
@@ -218,7 +247,7 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
   };
 
   const handleZoomStep = (delta: number) => {
-    if (!canZoom || adActive) return;
+    if (!canZoom || isFullPageAdOpen) return;
     setZoom((prev) => {
       const next = clampZoom(prev + delta);
       if (next <= 1) setPan({ x: 0, y: 0 });
@@ -228,7 +257,7 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
   };
 
   const handleToggleDoubleTapZoom = () => {
-    if (!canZoom || adActive) return;
+    if (!canZoom || isFullPageAdOpen) return;
     if (zoom > 1.05) {
       resetZoom();
     } else {
@@ -237,21 +266,42 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
     }
   };
 
-  // Touch handlers: 2-finger pinch zoom + 1-finger pan (when zoomed) OR horizontal swipe (when 1x)
+  // Apply gentle rubber-band damping at first/last edges
+  const computeDampedDrag = (rawDx: number): number => {
+    if (rawDx > 0 && !prevItem) return rawDx * 0.25;
+    if (rawDx < 0 && !nextItem) return rawDx * 0.25;
+    return rawDx;
+  };
+
+  const finishHorizontalGesture = (finalDx: number, elapsedMs: number) => {
+    const stageW = stageRef.current?.clientWidth || window.innerWidth;
+    const velocity = Math.abs(finalDx) / Math.max(1, elapsedMs);
+    const threshold = Math.min(84, stageW * 0.2);
+
+    if ((finalDx <= -threshold || (finalDx <= -28 && velocity > 0.35)) && nextItem) {
+      animateToSlide('next');
+    } else if ((finalDx >= threshold || (finalDx >= 28 && velocity > 0.35)) && prevItem) {
+      animateToSlide('prev');
+    } else {
+      setTrackTransition(true);
+      setDragX(0);
+    }
+  };
+
   const handleTouchStart = (e: React.TouchEvent) => {
-    if (adActive) return;
+    if (isFullPageAdOpen || isAnimatingRef.current) return;
 
     if (canZoom && e.touches.length === 2) {
       pinchStartDistRef.current = getTouchDistance(e.touches[0], e.touches[1]);
       pinchStartZoomRef.current = zoom;
       dragStartRef.current = null;
-      setSwipeOffsetX(0);
+      setTrackTransition(false);
+      setDragX(0);
       return;
     }
 
     if (e.touches.length === 1) {
       const t = e.touches[0];
-      // Double-tap zoom on photo/sticker
       const now = Date.now();
       if (canZoom && now - lastTapTimeRef.current < 280) {
         lastTapTimeRef.current = 0;
@@ -260,18 +310,21 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
       }
       lastTapTimeRef.current = now;
 
+      setTrackTransition(false);
       setIsDragging(true);
       dragStartRef.current = {
         x: t.clientX,
         y: t.clientY,
         panX: pan.x,
         panY: pan.y,
+        time: now,
+        axis: 'none',
       };
     }
   };
 
   const handleTouchMove = (e: React.TouchEvent) => {
-    if (adActive) return;
+    if (isFullPageAdOpen || isAnimatingRef.current) return;
 
     if (canZoom && e.touches.length === 2 && pinchStartDistRef.current) {
       const dist = getTouchDistance(e.touches[0], e.touches[1]);
@@ -288,8 +341,16 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
 
       if (zoom > 1.01 && canZoom) {
         setPan(clampPan(dragStartRef.current.panX + dx, dragStartRef.current.panY + dy, zoom));
-      } else if (items.length > 1) {
-        setSwipeOffsetX(dx);
+        return;
+      }
+
+      if (items.length > 1) {
+        if (dragStartRef.current.axis === 'none' && (Math.abs(dx) > 6 || Math.abs(dy) > 6)) {
+          dragStartRef.current.axis = Math.abs(dx) >= Math.abs(dy) ? 'x' : 'y';
+        }
+        if (dragStartRef.current.axis === 'x') {
+          setDragX(computeDampedDrag(dx));
+        }
       }
     }
   };
@@ -298,59 +359,202 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
     pinchStartDistRef.current = null;
     setIsDragging(false);
 
-    if (zoom <= 1.01 && dragStartRef.current) {
-      if (swipeOffsetX <= -48) {
-        goNextRight();
-      } else if (swipeOffsetX >= 48) {
-        goPrevLeft();
-      }
+    if (zoom <= 1.01 && dragStartRef.current && dragStartRef.current.axis === 'x') {
+      const elapsed = Date.now() - dragStartRef.current.time;
+      finishHorizontalGesture(dragX, elapsed);
+    } else if (dragX !== 0) {
+      setTrackTransition(true);
+      setDragX(0);
     }
     dragStartRef.current = null;
-    setSwipeOffsetX(0);
   };
 
-  // Mouse handlers (desktop swipe when 1x, drag pan when zoomed, wheel zoom)
   const handleMouseDown = (e: React.MouseEvent) => {
-    if (adActive || e.button !== 0) return;
+    if (isFullPageAdOpen || isAnimatingRef.current || e.button !== 0) return;
+    setTrackTransition(false);
     setIsDragging(true);
     dragStartRef.current = {
       x: e.clientX,
       y: e.clientY,
       panX: pan.x,
       panY: pan.y,
+      time: Date.now(),
+      axis: 'none',
     };
   };
 
   const handleMouseMove = (e: React.MouseEvent) => {
-    if (!isDragging || !dragStartRef.current || adActive) return;
+    if (!isDragging || !dragStartRef.current || isFullPageAdOpen || isAnimatingRef.current) return;
     const dx = e.clientX - dragStartRef.current.x;
     const dy = e.clientY - dragStartRef.current.y;
 
     if (zoom > 1.01 && canZoom) {
       setPan(clampPan(dragStartRef.current.panX + dx, dragStartRef.current.panY + dy, zoom));
     } else if (items.length > 1) {
-      setSwipeOffsetX(dx);
+      if (dragStartRef.current.axis === 'none' && (Math.abs(dx) > 5 || Math.abs(dy) > 5)) {
+        dragStartRef.current.axis = Math.abs(dx) >= Math.abs(dy) ? 'x' : 'y';
+      }
+      if (dragStartRef.current.axis === 'x') {
+        setDragX(computeDampedDrag(dx));
+      }
     }
   };
 
   const handleMouseUpOrLeave = () => {
     if (!isDragging) return;
     setIsDragging(false);
-    if (zoom <= 1.01 && dragStartRef.current) {
-      if (swipeOffsetX <= -55) {
-        goNextRight();
-      } else if (swipeOffsetX >= 55) {
-        goPrevLeft();
-      }
+    if (zoom <= 1.01 && dragStartRef.current && dragStartRef.current.axis === 'x') {
+      const elapsed = Date.now() - dragStartRef.current.time;
+      finishHorizontalGesture(dragX, elapsed);
+    } else if (dragX !== 0) {
+      setTrackTransition(true);
+      setDragX(0);
     }
     dragStartRef.current = null;
-    setSwipeOffsetX(0);
   };
 
   const handleWheelZoom = (e: React.WheelEvent) => {
-    if (!canZoom || adActive) return;
+    if (!canZoom || isFullPageAdOpen) return;
     const step = e.deltaY < 0 ? 0.3 : -0.3;
     handleZoomStep(step);
+  };
+
+  // Renders either an off-center preview slide (lightweight poster) or the active interactive center slide
+  const renderSlide = (slide: StatusItem, isCenter: boolean) => {
+    const slideIsSticker = slide.kind === 'sticker';
+    const slideIsVideo = slide.kind === 'video';
+
+    if (slideIsSticker) {
+      return (
+        <div
+          onDoubleClick={isCenter ? handleToggleDoubleTapZoom : undefined}
+          className={`relative flex h-full w-full items-center justify-center bg-[#FFF8F1] overflow-hidden ${
+            isCenter && zoom > 1.01 ? 'cursor-grab active:cursor-grabbing' : 'cursor-zoom-in'
+          }`}
+        >
+          <img
+            src={slide.previewUrl}
+            alt=""
+            draggable={false}
+            decoding="async"
+            referrerPolicy="no-referrer"
+            style={
+              isCenter
+                ? {
+                    transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoom})`,
+                    transition: isDragging ? 'none' : 'transform 180ms ease-out',
+                  }
+                : undefined
+            }
+            className="h-full w-full object-contain p-6 sm:p-10 origin-center will-change-transform"
+          />
+        </div>
+      );
+    }
+
+    if (slide.isRealVideo) {
+      if (!isCenter) {
+        return (
+          <div className="relative flex h-full w-full items-center justify-center bg-black p-2 sm:p-4">
+            {slide.thumbUrl ? (
+              <img
+                src={slide.thumbUrl}
+                alt=""
+                draggable={false}
+                decoding="async"
+                className="max-h-full max-w-full rounded-lg object-contain"
+              />
+            ) : (
+              <div className="h-full w-full bg-[#140D09]" />
+            )}
+            <span className="pointer-events-none absolute flex h-12 w-12 items-center justify-center rounded-full bg-black/55 text-white border border-white/40">
+              <Play className="h-5 w-5 fill-current translate-x-0.5" />
+            </span>
+          </div>
+        );
+      }
+
+      return (
+        <div className="flex h-full w-full items-center justify-center bg-black p-2 sm:p-4">
+          <video
+            ref={videoRef}
+            key={slide.id}
+            src={slide.previewUrl}
+            poster={slide.thumbUrl}
+            controls
+            autoPlay={!isFullPageAdOpen}
+            playsInline
+            preload="auto"
+            className="max-h-full max-w-full rounded-lg bg-black object-contain"
+          />
+        </div>
+      );
+    }
+
+    return (
+      <div
+        onDoubleClick={isCenter && !slideIsVideo ? handleToggleDoubleTapZoom : undefined}
+        className={`relative flex h-full w-full items-center justify-center overflow-hidden bg-black p-2 sm:p-4 ${
+          isCenter && !slideIsVideo
+            ? zoom > 1.01
+              ? 'cursor-grab active:cursor-grabbing'
+              : 'cursor-zoom-in'
+            : ''
+        }`}
+      >
+        <img
+          src={slide.previewUrl}
+          alt=""
+          draggable={false}
+          decoding="async"
+          referrerPolicy="no-referrer"
+          style={
+            isCenter && !slideIsVideo
+              ? {
+                  transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoom})`,
+                  transition: isDragging ? 'none' : 'transform 160ms ease-out',
+                }
+              : undefined
+          }
+          className="max-h-full max-w-full object-contain origin-center will-change-transform"
+        />
+
+        {isCenter && slideIsVideo && !isFullPageAdOpen && (
+          <div
+            className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/85 via-black/45 to-transparent px-4 pt-10 pb-4 pr-20"
+            onMouseDown={(e) => e.stopPropagation()}
+            onTouchStart={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={() => setIsPlaying((p) => !p)}
+                aria-label={isPlaying ? 'Pause video' : 'Play video'}
+                className="flex h-9 w-9 items-center justify-center rounded-full bg-[#EA580C] text-white hover:bg-[#F97316] transition-colors cursor-pointer shrink-0"
+              >
+                {isPlaying ? (
+                  <Pause className="h-4 w-4 fill-current" />
+                ) : (
+                  <Play className="h-4 w-4 fill-current translate-x-0.5" />
+                )}
+              </button>
+              <div className="flex-1">
+                <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/25">
+                  <div
+                    className="h-full rounded-full bg-[#FF7A18] transition-all duration-200"
+                    style={{ width: `${videoPct}%` }}
+                  />
+                </div>
+                <div className="mt-1 flex items-center justify-between text-[11px] text-white/80 tabular-nums">
+                  <span>{formatDuration(videoElapsed)}</span>
+                  <span>{formatDuration(videoTotal)}</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    );
   };
 
   return (
@@ -379,8 +583,7 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
             {activeIndex + 1}/{items.length}
           </span>
 
-          {/* Clean Zoom Out / Zoom In controls for Images & Stickers */}
-          {canZoom && !adActive && (
+          {canZoom && !isFullPageAdOpen && (
             <div className="flex items-center gap-1 mr-0.5">
               <button
                 type="button"
@@ -414,204 +617,79 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
         </div>
       </div>
 
-      {/* True Full-Screen Edge-to-Edge Media Stage — Zero margins, zero exposed corners on zoom */}
+      {/* Smooth 3-Slide Horizontal Swipe Stage */}
       <div
         ref={stageRef}
         className="relative flex flex-1 min-h-0 w-full items-center justify-center overflow-hidden bg-black touch-none"
         onTouchStart={handleTouchStart}
         onTouchMove={handleTouchMove}
         onTouchEnd={handleTouchEnd}
+        onTouchCancel={handleTouchEnd}
         onMouseDown={handleMouseDown}
         onMouseMove={handleMouseMove}
         onMouseUp={handleMouseUpOrLeave}
         onMouseLeave={handleMouseUpOrLeave}
         onWheel={handleWheelZoom}
       >
+        {/* Sliding 3-panel carousel track */}
         <div
-          className={`relative h-full w-full flex items-center justify-center overflow-hidden ${
-            showSwipeHint && !isDragging && zoom === 1 ? 'animate-swipe-nudge' : ''
+          className={`relative h-full w-full will-change-transform ${
+            showSwipeHint && !isDragging && !trackTransition && zoom === 1
+              ? 'animate-swipe-nudge'
+              : ''
           }`}
           style={{
             transform:
               zoom > 1.01
-                ? undefined
-                : `translate3d(${swipeOffsetX}px, 0, 0)`,
-            transition: isDragging ? 'none' : 'transform 220ms ease-out',
+                ? 'translate3d(0, 0, 0)'
+                : `translate3d(${dragX}px, 0, 0)`,
+            transition: trackTransition
+              ? `transform ${SWIPE_ANIM_MS}ms cubic-bezier(0.22, 1, 0.36, 1)`
+              : 'none',
           }}
         >
-          {isSticker ? (
+          {/* Previous Slide (smoothly glides in when swiping right) */}
+          {prevItem && (
             <div
-              onDoubleClick={handleToggleDoubleTapZoom}
-              className={`relative flex h-full w-full items-center justify-center bg-[#FFF8F1] overflow-hidden ${
-                zoom > 1.01 ? 'cursor-grab active:cursor-grabbing' : 'cursor-zoom-in'
-              }`}
+              key={`prev_${prevItem.id}`}
+              className="absolute inset-0 h-full w-full"
+              style={{ transform: `translate3d(calc(-100% - ${SLIDE_GAP_PX}px), 0, 0)` }}
             >
-              <img
-                src={item.previewUrl}
-                alt=""
-                draggable={false}
-                referrerPolicy="no-referrer"
-                style={{
-                  transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoom})`,
-                  transition: isDragging ? 'none' : 'transform 180ms ease-out',
-                }}
-                className="h-full w-full object-contain p-6 sm:p-10 origin-center will-change-transform"
-              />
+              {renderSlide(prevItem, false)}
             </div>
-          ) : item.isRealVideo ? (
-            <div className="flex h-full w-full items-center justify-center bg-black p-2 sm:p-4">
-              <video
-                key={item.id}
-                src={item.previewUrl}
-                poster={item.thumbUrl}
-                controls
-                autoPlay={!adActive}
-                playsInline
-                preload="auto"
-                className="max-h-full max-w-full rounded-lg bg-black object-contain"
-              />
-            </div>
-          ) : (
-            <div
-              onDoubleClick={!isVideo ? handleToggleDoubleTapZoom : undefined}
-              className={`relative flex h-full w-full items-center justify-center overflow-hidden bg-black p-2 sm:p-4 ${
-                !isVideo
-                  ? zoom > 1.01
-                    ? 'cursor-grab active:cursor-grabbing'
-                    : 'cursor-zoom-in'
-                  : ''
-              }`}
-            >
-              <img
-                src={item.previewUrl}
-                alt="WhatsApp Status"
-                draggable={false}
-                decoding="async"
-                referrerPolicy="no-referrer"
-                style={
-                  !isVideo
-                    ? {
-                        transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoom})`,
-                        transition: isDragging ? 'none' : 'transform 160ms ease-out',
-                      }
-                    : undefined
-                }
-                className="max-h-full max-w-full object-contain origin-center will-change-transform"
-              />
+          )}
 
-              {isVideo && !adActive && (
-                <div
-                  className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/85 via-black/45 to-transparent px-4 pt-10 pb-4 pr-20"
-                  onMouseDown={(e) => e.stopPropagation()}
-                  onTouchStart={(e) => e.stopPropagation()}
-                >
-                  <div className="flex items-center gap-3">
-                    <button
-                      type="button"
-                      onClick={() => setIsPlaying((p) => !p)}
-                      aria-label={isPlaying ? 'Pause video' : 'Play video'}
-                      className="flex h-9 w-9 items-center justify-center rounded-full bg-[#EA580C] text-white hover:bg-[#F97316] transition-colors cursor-pointer shrink-0"
-                    >
-                      {isPlaying ? (
-                        <Pause className="h-4 w-4 fill-current" />
-                      ) : (
-                        <Play className="h-4 w-4 fill-current translate-x-0.5" />
-                      )}
-                    </button>
-                    <div className="flex-1">
-                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/25">
-                        <div
-                          className="h-full rounded-full bg-[#FF7A18] transition-all duration-200"
-                          style={{ width: `${videoPct}%` }}
-                        />
-                      </div>
-                      <div className="mt-1 flex items-center justify-between text-[11px] text-white/80 tabular-nums">
-                        <span>{formatDuration(videoElapsed)}</span>
-                        <span>{formatDuration(videoTotal)}</span>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              )}
+          {/* Active Center Slide */}
+          <div
+            key={`curr_${item.id}`}
+            className="absolute inset-0 h-full w-full"
+            style={{ transform: 'translate3d(0, 0, 0)' }}
+          >
+            {renderSlide(item, true)}
+          </div>
+
+          {/* Next Slide (smoothly glides in when swiping left) */}
+          {nextItem && (
+            <div
+              key={`next_${nextItem.id}`}
+              className="absolute inset-0 h-full w-full"
+              style={{ transform: `translate3d(calc(100% + ${SLIDE_GAP_PX}px), 0, 0)` }}
+            >
+              {renderSlide(nextItem, false)}
             </div>
           )}
         </div>
 
-        {/* One-time Swipe Discovery Hint — lets user know once that they can swipe sideways */}
-        {showSwipeHint && !adActive && items.length > 1 && (
-          <div className="pointer-events-none absolute bottom-5 left-1/2 -translate-x-1/2 z-20 flex items-center gap-2 rounded-full bg-black/70 px-4 py-2 text-xs font-semibold text-white border border-white/15 backdrop-blur-xs">
+        {/* One-time Swipe Discovery Hint */}
+        {showSwipeHint && !isFullPageAdOpen && items.length > 1 && (
+          <div className="pointer-events-none absolute bottom-5 left-1/2 -translate-x-1/2 z-20 flex items-center gap-2 rounded-full bg-black/70 px-4 py-2 text-xs font-semibold text-white border border-white/15">
             <MoveHorizontal className="h-4 w-4 text-[#FF8A1F]" />
             <span>Swipe left or right</span>
           </div>
         )}
 
-        {/* 5-Second Interstitial Ad — Shown only after every 4 right-swipes */}
-        {adActive && (
-          <div
-            className="absolute inset-0 z-30 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4"
-            onMouseDown={(e) => e.stopPropagation()}
-            onTouchStart={(e) => e.stopPropagation()}
-          >
-            <div className="w-full max-w-xs sm:max-w-sm overflow-hidden rounded-2xl bg-white text-[#1C1410] shadow-2xl border border-[#FED7AA]">
-              <div className="flex items-center justify-between bg-gradient-to-r from-[#EA580C] to-[#F97316] px-4 py-2.5 text-white">
-                <span className="text-[11px] font-bold tracking-wider uppercase">
-                  Sponsored Ad
-                </span>
-                <span className="text-xs font-bold tabular-nums">
-                  {adSecondsLeft}s
-                </span>
-              </div>
-
-              <div className="p-4">
-                <AdSenseSlot
-                  slotId={ADSENSE_SLOTS.interstitial}
-                  refreshKey={`viewer_interstitial_${adSeed}_${viewerAdTick}`}
-                  format="rectangle"
-                  minHeightClass="min-h-[160px]"
-                  fallback={
-                    <a
-                      href={viewerInterstitialAd.url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="block rounded-xl bg-white border border-[#F5E1D3] p-4 text-center space-y-2.5 hover:border-[#EA580C] transition-colors"
-                    >
-                      <img
-                        src="/assets/aistudio/Vidsaver_logo_c04caae7.JPG"
-                        alt="VidSaver"
-                        referrerPolicy="no-referrer"
-                        className="mx-auto h-11 w-auto object-contain"
-                      />
-                      <div className="space-y-1">
-                        <p className="text-xs font-bold text-[#EA580C] inline-flex items-center gap-1">
-                          <span>{viewerInterstitialAd.headline}</span>
-                          <ExternalLink className="h-3 w-3 shrink-0" />
-                        </p>
-                        <p className="text-xs leading-relaxed text-[#6B5446]">
-                          {viewerInterstitialAd.subtitle}
-                        </p>
-                      </div>
-                    </a>
-                  }
-                />
-
-                <div className="pt-3 text-center">
-                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#FDE6D2]">
-                    <div
-                      className="h-full rounded-full bg-gradient-to-r from-[#EA580C] to-[#FF8A1F] transition-all duration-1000 ease-linear"
-                      style={{ width: `${adProgressPct}%` }}
-                    />
-                  </div>
-                  <p className="mt-2 text-[11px] font-semibold text-[#C2410C] tabular-nums">
-                    Opening in {adSecondsLeft}s...
-                  </p>
-                </div>
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* Clean Spherical 3D (+) Button — Save / Share / Reshare */}
-        {!adActive && (
+        {/* Spherical 3D (+) Button — Save / Share / Reshare */}
+        {!isFullPageAdOpen && (
           <div
             className="absolute bottom-4 right-4 sm:right-7 z-30 flex flex-col items-end gap-2.5"
             onMouseDown={(e) => e.stopPropagation()}
@@ -665,7 +743,6 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
               </div>
             )}
 
-            {/* Spherical 3D (+) Button — Zero outer side shadow */}
             <button
               type="button"
               onClick={() => setMenuOpen((o) => !o)}
@@ -682,7 +759,7 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
         )}
       </div>
 
-      {/* Persistent Bottom Ad Strip — refreshes cleanly on every status screen change */}
+      {/* Persistent Bottom Ad Strip */}
       <div className="shrink-0 border-t border-[#F5D4BC] bg-white pb-safe">
         <div className="mx-auto max-w-7xl">
           <AdSenseSlot
