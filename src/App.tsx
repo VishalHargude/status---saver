@@ -538,24 +538,32 @@ export default function App() {
 
   const handleShare = useCallback(
     async (item: StatusItem) => {
-      const status = await shareItemMedia(item, 'share');
-      showToast(
-        status === 'shared' ? 'Share opened' : 'Saved to Gallery — ready to share!'
-      );
-      triggerFullPageAd();
+      try {
+        const status = await shareItemMedia(item, 'share');
+        showToast(
+          status === 'shared' ? 'Share opened' : 'Saved to Gallery — ready to share!'
+        );
+        triggerFullPageAd();
+      } catch {
+        showToast('Could not open share right now.');
+      }
     },
     [showToast, triggerFullPageAd]
   );
 
   const handleReshare = useCallback(
     async (item: StatusItem) => {
-      const status = await shareItemMedia(item, 'reshare');
-      showToast(
-        status === 'shared'
-          ? 'Select WhatsApp → My Status to repost!'
-          : 'Saved to Gallery — open WhatsApp Status to post!'
-      );
-      triggerFullPageAd();
+      try {
+        const status = await shareItemMedia(item, 'reshare');
+        showToast(
+          status === 'shared'
+            ? 'Select WhatsApp → My Status to repost!'
+            : 'Saved to Gallery — open WhatsApp Status to post!'
+        );
+        triggerFullPageAd();
+      } catch {
+        showToast('Could not open WhatsApp repost right now.');
+      }
     },
     [showToast, triggerFullPageAd]
   );
@@ -726,16 +734,6 @@ export default function App() {
                     role="menu"
                     className="absolute right-0 mt-1.5 w-52 overflow-hidden rounded-2xl bg-white text-[#1C1410] shadow-xl border border-[#F5DFCE] py-1.5 z-40"
                   >
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={handleRequestFolderPermission}
-                      className="flex w-full items-center gap-2.5 px-4 py-2.5 text-left text-sm font-semibold hover:bg-[#FFF5EC] transition-colors cursor-pointer"
-                    >
-                      <FolderOpen className="h-4 w-4 text-[#EA580C]" />
-                      <span>Folder Permission</span>
-                    </button>
-
                     <button
                       type="button"
                       role="menuitem"

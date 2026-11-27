@@ -15,6 +15,11 @@ import {
 } from 'lucide-react';
 import { StatusItem } from '../types';
 import { formatDuration } from '../lib/gallerySaver';
+import {
+  playActionConfirmSound,
+  playMenuCloseSound,
+  playMenuOpenSound,
+} from '../lib/uiSounds';
 import { AppLogo } from './AppLogo';
 import { AdSenseSlot } from './AdSenseSlot';
 import { ADSENSE_SLOTS } from '../lib/adsense';
@@ -723,6 +728,7 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
                 disabled={isSaving}
                 tabIndex={menuOpen ? 0 : -1}
                 onClick={() => {
+                  playActionConfirmSound();
                   setMenuOpen(false);
                   onSave(item);
                 }}
@@ -757,6 +763,7 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
                 type="button"
                 tabIndex={menuOpen ? 0 : -1}
                 onClick={() => {
+                  playActionConfirmSound();
                   setMenuOpen(false);
                   onShare(item);
                 }}
@@ -787,6 +794,7 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
                 type="button"
                 tabIndex={menuOpen ? 0 : -1}
                 onClick={() => {
+                  playActionConfirmSound();
                   setMenuOpen(false);
                   onReshare(item);
                 }}
@@ -813,10 +821,18 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
               </button>
             </div>
 
-            {/* Larger Prominent Spherical 3D (+) Toggle Button */}
+            {/* Larger Prominent Spherical 3D (+) Toggle Button with Sweet Open/Close Sound */}
             <button
               type="button"
-              onClick={() => setMenuOpen((o) => !o)}
+              onClick={() => {
+                if (menuOpen) {
+                  playMenuCloseSound();
+                  setMenuOpen(false);
+                } else {
+                  playMenuOpenSound();
+                  setMenuOpen(true);
+                }
+              }}
               aria-expanded={menuOpen}
               aria-label={menuOpen ? 'Hide actions' : 'Open Save, Share, Repost'}
               className="pointer-events-auto flex h-14 w-14 items-center justify-center rounded-full bg-[radial-gradient(circle_at_35%_28%,#FFB066_0%,#F26314_56%,#B83B08_100%)] text-white shadow-[0_6px_18px_rgba(234,88,12,0.45),inset_0_2.5px_4px_rgba(255,255,255,0.5),inset_0_-3px_5px_rgba(124,45,18,0.5)] hover:brightness-105 active:scale-92 transition-transform duration-200 cursor-pointer"

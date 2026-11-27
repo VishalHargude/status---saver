@@ -843,6 +843,6 @@ class MainActivity : AppCompatActivity() {
     companion object {
         private const val KEY_TREE_URI = "wa_tree_uri"
         private const val KEY_CACHE_VERSION = "web_cache_ver"
-        private const val CACHE_VERSION = 2
+        private const val CACHE_VERSION = 3
     }
 }

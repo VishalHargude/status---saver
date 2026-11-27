@@ -74,10 +74,10 @@ export function normalizeNativeStatuses(
 
 export function readNativeAndroidStatuses(): StatusItem[] | null {
   if (typeof window === 'undefined') return null;
-  const getter = window.AndroidStatusBridge?.getStatusesJson;
-  if (typeof getter !== 'function') return null;
+  const bridge = window.AndroidStatusBridge;
+  if (!bridge || typeof bridge.getStatusesJson !== 'function') return null;
   try {
-    const json = getter();
+    const json = bridge.getStatusesJson();
     if (!json) return [];
     const parsed = JSON.parse(json) as NativeWhatsAppStatusPayload[];
     if (!Array.isArray(parsed)) return [];
@@ -277,11 +277,10 @@ export async function resolveItemBlob(item: StatusItem): Promise<Blob> {
 export async function saveItemToGallery(
   item: StatusItem
 ): Promise<{ blob: Blob; filename: string }> {
-  const nativeSaver =
-    typeof window !== 'undefined' ? window.AndroidStatusBridge?.saveStatusToGallery : undefined;
-  if (typeof nativeSaver === 'function') {
+  const bridge = typeof window !== 'undefined' ? window.AndroidStatusBridge : undefined;
+  if (bridge && typeof bridge.saveStatusToGallery === 'function') {
     const filename = buildGalleryFilename(item, item.mimeType);
-    const saved = nativeSaver(item.previewUrl, filename, item.mimeType);
+    const saved = bridge.saveStatusToGallery(item.previewUrl, filename, item.mimeType);
     if (saved) {
       return { blob: new Blob([], { type: item.mimeType }), filename };
     }
@@ -307,11 +306,10 @@ export async function shareItemMedia(
   item: StatusItem,
   mode: 'share' | 'reshare'
 ): Promise<'shared' | 'fallback'> {
-  const nativeSharer =
-    typeof window !== 'undefined' ? window.AndroidStatusBridge?.shareStatus : undefined;
-  if (typeof nativeSharer === 'function') {
+  const bridge = typeof window !== 'undefined' ? window.AndroidStatusBridge : undefined;
+  if (bridge && typeof bridge.shareStatus === 'function') {
     const filename = buildGalleryFilename(item, item.mimeType);
-    const shared = nativeSharer(
+    const shared = bridge.shareStatus(
       item.previewUrl,
       filename,
       item.mimeType,
