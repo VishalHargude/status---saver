@@ -594,8 +594,8 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
       aria-modal="true"
       aria-label="Status Preview"
     >
-      {/* Fixed, Prominent Bhagwa Branding Header — Pixel-Identical Height & Position to Home Header */}
-      <div className="flex h-[68px] items-center justify-between gap-3 bg-gradient-to-r from-[#D9480F] via-[#EA580C] to-[#F97316] px-3.5 sm:px-5 shrink-0 shadow-sm pt-[env(safe-area-inset-top)]">
+      {/* Fixed, Prominent Unified Bhagwa Branding Header — Exact #EA580C matching top phone strip */}
+      <div className="flex h-[68px] items-center justify-between gap-3 bg-[#EA580C] px-3.5 sm:px-5 shrink-0 pt-[env(safe-area-inset-top)]">
         <div className="inline-flex min-w-0 items-center gap-3">
           <AppLogo size="sm" variant="on-saffron" />
           <span className="flex min-w-0 flex-col leading-none">

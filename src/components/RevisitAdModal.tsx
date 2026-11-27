@@ -72,15 +72,15 @@ export const RevisitAdModal: React.FC<RevisitAdModalProps> = ({
       aria-modal="true"
       aria-label="Full Page Sponsored Ad"
     >
-      {/* Top Bhagwa-Accented Bar with 5s Spinning Circular Countdown -> "Continue to App" */}
-      <div className="flex h-[68px] shrink-0 items-center justify-between gap-3 border-b border-[#F3DDD0] bg-white px-3.5 sm:px-6 shadow-xs">
+      {/* Unified Bhagwa #EA580C Branding Header matching top phone strip seamlessly */}
+      <div className="flex h-[68px] shrink-0 items-center justify-between gap-3 bg-[#EA580C] text-white px-3.5 sm:px-6 pt-[env(safe-area-inset-top)]">
         <div className="inline-flex items-center gap-3 min-w-0">
-          <AppLogo size="sm" variant="on-light" />
+          <AppLogo size="sm" variant="on-saffron" />
           <span className="flex flex-col leading-none min-w-0">
-            <span className="text-[19px] sm:text-[21px] font-extrabold text-[#1C1410] truncate leading-tight">
+            <span className="text-[20px] sm:text-[22px] font-extrabold tracking-wide text-white truncate leading-tight">
               Status Saver
             </span>
-            <span className="text-[11px] font-medium text-[#7C5B47] truncate leading-none mt-1">
+            <span className="text-[11px] sm:text-[12px] font-medium text-white/90 truncate leading-none mt-1">
               Powered by VidSaver.in
             </span>
           </span>
@@ -90,28 +90,23 @@ export const RevisitAdModal: React.FC<RevisitAdModalProps> = ({
           <button
             type="button"
             onClick={onComplete}
-            className="inline-flex items-center gap-1.5 min-h-[40px] px-4 rounded-full bg-gradient-to-r from-[#D9480F] via-[#EA580C] to-[#F97316] text-white text-xs sm:text-sm font-bold shadow-md hover:brightness-105 active:scale-95 transition-all whitespace-nowrap shrink-0 cursor-pointer"
+            className="inline-flex items-center gap-1.5 min-h-[42px] px-4 rounded-full bg-white text-[#C2410C] text-xs sm:text-sm font-extrabold shadow-md hover:bg-[#FFF7ED] active:scale-95 transition-all whitespace-nowrap shrink-0 cursor-pointer"
           >
             <span>Continue to App</span>
             <ArrowRight className="h-4 w-4" />
           </button>
         ) : (
           <div
-            className="inline-flex items-center gap-2.5 shrink-0"
+            className="inline-flex items-center gap-2 shrink-0"
             aria-live="polite"
             aria-label={`Continue to app in ${secondsLeft} seconds`}
           >
-            <span className="hidden xs:inline text-[11px] font-bold tracking-wide text-[#9A3412]">
-              Ad · {secondsLeft}s
-            </span>
-
             {/* Bhagwa Style 5-Second Circular Ring with Orbiting Spin + Progress Fill */}
-            <div className="relative flex h-11 w-11 items-center justify-center">
-              {/* Outer orbiting saffron halo arc */}
+            <div className="relative flex h-12 w-12 items-center justify-center">
               <svg
                 viewBox="0 0 44 44"
-                className="absolute inset-0 h-11 w-11 animate-spin"
-                style={{ animationDuration: '1.6s' }}
+                className="absolute inset-0 h-12 w-12 animate-spin"
+                style={{ animationDuration: '1.5s' }}
                 aria-hidden="true"
               >
                 <circle
@@ -119,33 +114,25 @@ export const RevisitAdModal: React.FC<RevisitAdModalProps> = ({
                   cy="22"
                   r="20.5"
                   fill="none"
-                  stroke="#FB923C"
-                  strokeWidth="1.75"
-                  strokeDasharray="24 105"
+                  stroke="#FFFFFF"
+                  strokeWidth="2"
+                  strokeDasharray="28 102"
                   strokeLinecap="round"
-                  opacity="0.85"
+                  opacity="0.9"
                 />
               </svg>
 
-              {/* Inner 5s countdown progress ring */}
               <svg
                 viewBox="0 0 44 44"
                 className="h-10 w-10 -rotate-90"
                 aria-hidden="true"
               >
-                <defs>
-                  <linearGradient id="bhagwaCountdownGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-                    <stop offset="0%" stopColor="#FF8A1F" />
-                    <stop offset="60%" stopColor="#EA580C" />
-                    <stop offset="100%" stopColor="#C2410C" />
-                  </linearGradient>
-                </defs>
                 <circle
                   cx="22"
                   cy="22"
                   r={RING_RADIUS}
-                  fill="#FFF7ED"
-                  stroke="#FED7AA"
+                  fill="rgba(255,255,255,0.16)"
+                  stroke="rgba(255,255,255,0.35)"
                   strokeWidth="3.5"
                 />
                 <circle
@@ -153,7 +140,7 @@ export const RevisitAdModal: React.FC<RevisitAdModalProps> = ({
                   cy="22"
                   r={RING_RADIUS}
                   fill="none"
-                  stroke="url(#bhagwaCountdownGrad)"
+                  stroke="#FFFFFF"
                   strokeWidth="3.5"
                   strokeLinecap="round"
                   strokeDasharray={RING_CIRCUMFERENCE}
@@ -161,8 +148,7 @@ export const RevisitAdModal: React.FC<RevisitAdModalProps> = ({
                 />
               </svg>
 
-              {/* Center countdown digit */}
-              <span className="absolute inset-0 flex items-center justify-center text-[15px] font-extrabold text-[#C2410C] tabular-nums">
+              <span className="absolute inset-0 flex items-center justify-center text-[16px] font-extrabold text-white tabular-nums">
                 {secondsLeft}
               </span>
             </div>

@@ -70,6 +70,7 @@ class MainActivity : AppCompatActivity() {
     private var lastTopInset: Int = 0
     private var lastBottomInset: Int = 0
     private var isFullscreenMode: Boolean = false
+    private var appStartedAtMs: Long = 0L
     private var leftAppAtMs: Long = 0L
     private var isPickingFolder: Boolean = false
 
@@ -95,6 +96,7 @@ class MainActivity : AppCompatActivity() {
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        appStartedAtMs = System.currentTimeMillis()
 
         WindowCompat.setDecorFitsSystemWindows(window, false)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -169,6 +171,7 @@ class MainActivity : AppCompatActivity() {
 
         webView.settings.apply {
             javaScriptEnabled = true
+            javaScriptCanOpenWindowsAutomatically = true
             domStorageEnabled = true
             databaseEnabled = true
             mediaPlaybackRequiresUserGesture = false
@@ -265,8 +268,9 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
-        // If user left the app for >= 2 seconds and returned, show 5s full-page circular countdown ad
-        if (leftAt > 0L) {
+        // Never show revisit ad immediately after cold app launch (6s grace window)
+        val sinceLaunchMs = System.currentTimeMillis() - appStartedAtMs
+        if (leftAt > 0L && sinceLaunchMs >= 6000L) {
             val awayMs = System.currentTimeMillis() - leftAt
             if (awayMs >= 2000L && ::webView.isInitialized) {
                 webView.post {
@@ -920,6 +924,6 @@ class MainActivity : AppCompatActivity() {
     companion object {
         private const val KEY_TREE_URI = "wa_tree_uri"
         private const val KEY_CACHE_VERSION = "web_cache_ver"
-        private const val CACHE_VERSION = 4
+        private const val CACHE_VERSION = 5
     }
 }

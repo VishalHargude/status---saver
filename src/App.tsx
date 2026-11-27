@@ -48,7 +48,10 @@ import { useOnlineStatus } from './hooks/useOnlineStatus';
 
 const PULL_THRESHOLD = 62;
 const MAX_PULL_DISTANCE = 108;
-const IDLE_FULL_AD_MS = 15_000;
+const TAB_SWIPE_THRESHOLD = 52;
+const IDLE_FULL_AD_MS = 30_000;
+const LAUNCH_AD_GRACE_MS = 8_000;
+const TAB_ORDER: TabKey[] = ['images', 'videos', 'stickers'];
 
 export default function App() {
   const [showSplash, setShowSplash] = useState(true);
@@ -72,12 +75,14 @@ export default function App() {
   const [savingId, setSavingId] = useState<string | null>(null);
   const [viewerIndex, setViewerIndex] = useState<number | null>(null);
 
-  // Ultra-smooth GPU-composited pull-to-refresh gesture state
+  // Ultra-smooth GPU-composited pull-to-refresh + horizontal tab swipe gesture state
   const [pullDistance, setPullDistance] = useState(0);
+  const [tabSwipeX, setTabSwipeX] = useState(0);
   const [isActivelyPulling, setIsActivelyPulling] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const touchStartYRef = useRef<number | null>(null);
   const touchStartXRef = useRef<number | null>(null);
+  const gestureAxisRef = useRef<'none' | 'pull' | 'tab'>('none');
   const isPullingRef = useRef(false);
 
   const [menuOpen, setMenuOpen] = useState(false);
@@ -96,6 +101,7 @@ export default function App() {
   const menuRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const lastLiveSignatureRef = useRef<string>('');
+  const appOpenedAtRef = useRef<number>(Date.now());
   const hiddenAtRef = useRef<number>(0);
   const lastFullAdAtRef = useRef<number>(0);
   const isPickingWebFolderRef = useRef<boolean>(false);
@@ -236,9 +242,10 @@ export default function App() {
     return () => window.removeEventListener('resize', updateCols);
   }, []);
 
-  // 2-Second Away Revisit Listener: if user leaves app for >= 2s and returns, show 5s full-page circular ad
+  // 2-Second Away Revisit Listener — never fires immediately on cold app launch
   useEffect(() => {
     window.__onAppRevisit = (awayMs: number) => {
+      if (Date.now() - appOpenedAtRef.current < LAUNCH_AD_GRACE_MS) return;
       if (awayMs >= 2000 && !showSplash) {
         triggerFullPageAd();
       }
@@ -255,7 +262,10 @@ export default function App() {
           hiddenAtRef.current = 0;
           return;
         }
-        // In Android APK, MainActivity.kt calls __onAppRevisit directly; this handles PWA/browser & backup
+        if (Date.now() - appOpenedAtRef.current < LAUNCH_AD_GRACE_MS) {
+          hiddenAtRef.current = 0;
+          return;
+        }
         if (hiddenAtRef.current > 0 && !showSplash) {
           const awayMs = Date.now() - hiddenAtRef.current;
           hiddenAtRef.current = 0;
@@ -478,9 +488,10 @@ export default function App() {
       if (viewerIndex !== null || showAbout || showExitModal || showPermissionPrompt || showFullPageAd) {
         return;
       }
-      if (window.scrollY <= 1 && e.touches.length === 1) {
+      if (e.touches.length === 1) {
         touchStartYRef.current = e.touches[0].clientY;
         touchStartXRef.current = e.touches[0].clientX;
+        gestureAxisRef.current = 'none';
         isPullingRef.current = true;
       }
     },
@@ -489,38 +500,91 @@ export default function App() {
 
   const handleTouchMove = useCallback(
     (e: React.TouchEvent<HTMLDivElement>) => {
-      if (!isPullingRef.current || touchStartYRef.current === null || isRefreshing) return;
+      if (!isPullingRef.current || touchStartYRef.current === null || touchStartXRef.current === null) {
+        return;
+      }
       const t = e.touches[0];
       const deltaY = t.clientY - touchStartYRef.current;
-      const deltaX = touchStartXRef.current !== null ? Math.abs(t.clientX - touchStartXRef.current) : 0;
+      const deltaX = t.clientX - touchStartXRef.current;
+      const absX = Math.abs(deltaX);
+      const absY = Math.abs(deltaY);
 
-      if (deltaY > 6 && deltaY > deltaX * 1.15 && window.scrollY <= 1) {
-        // Elastic rubber-band curve for silky-smooth pull-down motion
-        const elastic = Math.round(MAX_PULL_DISTANCE * (1 - Math.exp(-deltaY / 135)));
+      // Lock axis cleanly on first deliberate drag movement
+      if (gestureAxisRef.current === 'none' && (absX > 10 || absY > 10)) {
+        if (absX > absY * 1.25) {
+          gestureAxisRef.current = 'tab';
+        } else if (deltaY > 0 && window.scrollY <= 1 && !isRefreshing) {
+          gestureAxisRef.current = 'pull';
+        } else {
+          // Normal vertical page scroll — release gesture tracking immediately
+          isPullingRef.current = false;
+          return;
+        }
+      }
+
+      if (gestureAxisRef.current === 'tab') {
+        const currentIdx = TAB_ORDER.indexOf(activeTab);
+        const pushingEdge =
+          (deltaX > 0 && currentIdx === 0) ||
+          (deltaX < 0 && currentIdx === TAB_ORDER.length - 1);
+        const factor = pushingEdge ? 0.16 : 0.42;
+        const clamped = Math.max(-96, Math.min(96, Math.round(deltaX * factor)));
         if (!isActivelyPulling) setIsActivelyPulling(true);
-        setPullDistance(elastic);
-      } else if (deltaY <= 0) {
-        setPullDistance(0);
-        setIsActivelyPulling(false);
+        setTabSwipeX(clamped);
+        return;
+      }
+
+      if (gestureAxisRef.current === 'pull' && !isRefreshing) {
+        if (deltaY > 6 && window.scrollY <= 1) {
+          // Elastic rubber-band curve for silky-smooth pull-down motion
+          const elastic = Math.round(MAX_PULL_DISTANCE * (1 - Math.exp(-deltaY / 135)));
+          if (!isActivelyPulling) setIsActivelyPulling(true);
+          setPullDistance(elastic);
+        } else if (deltaY <= 0) {
+          setPullDistance(0);
+          setIsActivelyPulling(false);
+        }
       }
     },
-    [isRefreshing, isActivelyPulling]
+    [activeTab, isRefreshing, isActivelyPulling]
   );
 
   const handleTouchEnd = useCallback(() => {
     if (!isPullingRef.current) return;
+    const axis = gestureAxisRef.current;
     isPullingRef.current = false;
+    gestureAxisRef.current = 'none';
     touchStartYRef.current = null;
     touchStartXRef.current = null;
     setIsActivelyPulling(false);
 
-    if (pullDistance >= PULL_THRESHOLD) {
-      setPullDistance(PULL_THRESHOLD);
-      void handlePullRefresh();
-    } else {
-      setPullDistance(0);
+    if (axis === 'tab') {
+      const currentIdx = TAB_ORDER.indexOf(activeTab);
+      // Swipe left -> next tab (Images -> Videos -> Stickers); swipe right -> prev tab
+      if (tabSwipeX <= -TAB_SWIPE_THRESHOLD * 0.65 && currentIdx < TAB_ORDER.length - 1) {
+        setActiveTab(TAB_ORDER[currentIdx + 1]);
+        setViewerIndex(null);
+        rotateScreenAds();
+        window.scrollTo({ top: 0 });
+      } else if (tabSwipeX >= TAB_SWIPE_THRESHOLD * 0.65 && currentIdx > 0) {
+        setActiveTab(TAB_ORDER[currentIdx - 1]);
+        setViewerIndex(null);
+        rotateScreenAds();
+        window.scrollTo({ top: 0 });
+      }
+      setTabSwipeX(0);
+      return;
     }
-  }, [pullDistance, handlePullRefresh]);
+
+    if (axis === 'pull') {
+      if (pullDistance >= PULL_THRESHOLD) {
+        setPullDistance(PULL_THRESHOLD);
+        void handlePullRefresh();
+      } else {
+        setPullDistance(0);
+      }
+    }
+  }, [activeTab, tabSwipeX, pullDistance, handlePullRefresh, rotateScreenAds]);
 
   const handleFilesSelected = useCallback(
     (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -730,9 +794,9 @@ export default function App() {
       {/* Bhagwa Launch Splash with WhatsApp Status Logo */}
       {showSplash && <LaunchSplash onComplete={() => setShowSplash(false)} />}
 
-      {/* Sticky Top Branding Bar + Mobile Category Tabs — Fixed Stable Position */}
-      <div className="sticky top-0 z-30 shadow-sm">
-        <header className="bg-gradient-to-r from-[#D9480F] via-[#EA580C] to-[#F97316] text-white pt-[env(safe-area-inset-top)]">
+      {/* Unified Solid Bhagwa #EA580C Branding Bar + Tabs — 100% Seamless with Top Phone Strip */}
+      <div className="sticky top-0 z-30 bg-[#EA580C] shadow-sm">
+        <header className="bg-[#EA580C] text-white pt-[env(safe-area-inset-top)]">
           <div className="mx-auto flex h-[68px] max-w-6xl items-center justify-between gap-4 px-3.5 sm:px-5">
             {/* Zone 1: Prominent Status Saver Logo + Bigger Title + Powered by VidSaver.in */}
             <button
@@ -848,8 +912,8 @@ export default function App() {
           </div>
         </header>
 
-        {/* Mobile Styled Category Bar (Images · Videos · Stickers) — Larger Beautiful Icons & Text */}
-        <div className="md:hidden bg-gradient-to-r from-[#D9480F] via-[#EA580C] to-[#F97316] text-white border-t border-white/15">
+        {/* Mobile Styled Category Bar (Images · Videos · Stickers) — Unified Solid #EA580C */}
+        <div className="md:hidden bg-[#EA580C] text-white">
           <div className="grid grid-cols-3">
             {tabs.map(({ key, label, Icon }) => {
               const active = activeTab === key;
@@ -925,14 +989,14 @@ export default function App() {
           </div>
         </div>
 
-        {/* Main Gallery Grid — glides smoothly downward via GPU translate3d during pull-to-refresh */}
+        {/* Main Gallery Grid — glides smoothly on pull-to-refresh AND horizontal tab swipe */}
         <main
           className="mx-auto w-full max-w-6xl flex-1 px-1.5 sm:px-3 py-2 sm:py-3 pb-16 will-change-transform"
           style={{
-            transform: `translate3d(0, ${isRefreshing ? 56 : pullDistance}px, 0)`,
+            transform: `translate3d(${tabSwipeX}px, ${isRefreshing ? 56 : pullDistance}px, 0)`,
             transition: isActivelyPulling
               ? 'none'
-              : 'transform 320ms cubic-bezier(0.22, 1, 0.36, 1)',
+              : 'transform 280ms cubic-bezier(0.22, 1, 0.36, 1)',
           }}
         >
         {activeItems.length === 0 ? (
