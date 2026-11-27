@@ -1,17 +1,17 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
+  Clapperboard,
   ExternalLink,
-  Film,
   FolderOpen,
-  Image as ImageIcon,
+  Images,
   Info,
   Loader2,
   LogOut,
   MoreVertical,
   Share2,
   ShieldCheck,
-  Smile,
+  Sticker,
   WifiOff,
 } from 'lucide-react';
 import { StatusItem, TabKey } from './types';
@@ -46,8 +46,9 @@ import { ADSENSE_SLOTS, ensureAdSenseScriptLoaded } from './lib/adsense';
 import { getAdCreative } from './data/adCreatives';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
 
-const PULL_THRESHOLD = 68;
-const MAX_PULL_DISTANCE = 110;
+const PULL_THRESHOLD = 62;
+const MAX_PULL_DISTANCE = 108;
+const IDLE_FULL_AD_MS = 15_000;
 
 export default function App() {
   const [showSplash, setShowSplash] = useState(true);
@@ -71,10 +72,12 @@ export default function App() {
   const [savingId, setSavingId] = useState<string | null>(null);
   const [viewerIndex, setViewerIndex] = useState<number | null>(null);
 
-  // Pull-to-refresh gesture state
+  // Ultra-smooth GPU-composited pull-to-refresh gesture state
   const [pullDistance, setPullDistance] = useState(0);
+  const [isActivelyPulling, setIsActivelyPulling] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const touchStartYRef = useRef<number | null>(null);
+  const touchStartXRef = useRef<number | null>(null);
   const isPullingRef = useRef(false);
 
   const [menuOpen, setMenuOpen] = useState(false);
@@ -270,6 +273,57 @@ export default function App() {
     };
   }, [showSplash, triggerFullPageAd]);
 
+  // 15-Second Inactivity Full-Page Ad: if user stays idle for >15s without interacting, show full-page ad
+  useEffect(() => {
+    if (showSplash || showFullPageAd || showExitModal || exitedScreen) return;
+
+    let idleTimer: number | null = null;
+
+    const scheduleIdleAd = () => {
+      if (idleTimer !== null) window.clearTimeout(idleTimer);
+      idleTimer = window.setTimeout(() => {
+        if (document.visibilityState !== 'visible') {
+          scheduleIdleAd();
+          return;
+        }
+        // Do not interrupt while user is actively watching a playing video
+        const isVideoActivelyPlaying = Array.from(document.querySelectorAll('video')).some(
+          (v) => !v.paused && !v.ended && v.readyState > 2
+        );
+        if (isVideoActivelyPlaying) {
+          scheduleIdleAd();
+          return;
+        }
+        triggerFullPageAd();
+      }, IDLE_FULL_AD_MS);
+    };
+
+    const activityEvents: (keyof WindowEventMap)[] = [
+      'touchstart',
+      'touchmove',
+      'pointerdown',
+      'mousedown',
+      'keydown',
+      'scroll',
+      'wheel',
+      'click',
+    ];
+
+    scheduleIdleAd();
+    for (const evt of activityEvents) {
+      window.addEventListener(evt, scheduleIdleAd, { passive: true });
+    }
+    document.addEventListener('visibilitychange', scheduleIdleAd);
+
+    return () => {
+      if (idleTimer !== null) window.clearTimeout(idleTimer);
+      for (const evt of activityEvents) {
+        window.removeEventListener(evt, scheduleIdleAd);
+      }
+      document.removeEventListener('visibilitychange', scheduleIdleAd);
+    };
+  }, [showSplash, showFullPageAd, showExitModal, exitedScreen, triggerFullPageAd]);
+
   // Keep fresh state snapshot for Android hardware/gesture Back & browser Back
   const backStateRef = useRef({
     showFullPageAd,
@@ -415,39 +469,51 @@ export default function App() {
       window.setTimeout(() => {
         setIsRefreshing(false);
         setPullDistance(0);
-      }, 450);
+      }, 520);
     }
   }, [isRefreshing, syncRealtimeStatuses, waFolderHandle, showToast, handleRequestFolderPermission]);
 
   const handleTouchStart = useCallback(
     (e: React.TouchEvent<HTMLDivElement>) => {
-      if (viewerIndex !== null || showAbout || showExitModal || showPermissionPrompt) return;
-      if (window.scrollY <= 2 && e.touches.length === 1) {
+      if (viewerIndex !== null || showAbout || showExitModal || showPermissionPrompt || showFullPageAd) {
+        return;
+      }
+      if (window.scrollY <= 1 && e.touches.length === 1) {
         touchStartYRef.current = e.touches[0].clientY;
+        touchStartXRef.current = e.touches[0].clientX;
         isPullingRef.current = true;
       }
     },
-    [viewerIndex, showAbout, showExitModal, showPermissionPrompt]
+    [viewerIndex, showAbout, showExitModal, showPermissionPrompt, showFullPageAd]
   );
 
   const handleTouchMove = useCallback(
     (e: React.TouchEvent<HTMLDivElement>) => {
       if (!isPullingRef.current || touchStartYRef.current === null || isRefreshing) return;
-      const deltaY = e.touches[0].clientY - touchStartYRef.current;
-      if (deltaY > 6 && window.scrollY <= 2) {
-        const damped = Math.min(MAX_PULL_DISTANCE, deltaY * 0.55);
-        setPullDistance(damped);
+      const t = e.touches[0];
+      const deltaY = t.clientY - touchStartYRef.current;
+      const deltaX = touchStartXRef.current !== null ? Math.abs(t.clientX - touchStartXRef.current) : 0;
+
+      if (deltaY > 6 && deltaY > deltaX * 1.15 && window.scrollY <= 1) {
+        // Elastic rubber-band curve for silky-smooth pull-down motion
+        const elastic = Math.round(MAX_PULL_DISTANCE * (1 - Math.exp(-deltaY / 135)));
+        if (!isActivelyPulling) setIsActivelyPulling(true);
+        setPullDistance(elastic);
       } else if (deltaY <= 0) {
         setPullDistance(0);
+        setIsActivelyPulling(false);
       }
     },
-    [isRefreshing]
+    [isRefreshing, isActivelyPulling]
   );
 
   const handleTouchEnd = useCallback(() => {
     if (!isPullingRef.current) return;
     isPullingRef.current = false;
     touchStartYRef.current = null;
+    touchStartXRef.current = null;
+    setIsActivelyPulling(false);
+
     if (pullDistance >= PULL_THRESHOLD) {
       setPullDistance(PULL_THRESHOLD);
       void handlePullRefresh();
@@ -609,9 +675,9 @@ export default function App() {
     label: string;
     Icon: React.ComponentType<{ className?: string }>;
   }[] = [
-    { key: 'images', label: 'Images', Icon: ImageIcon },
-    { key: 'videos', label: 'Videos', Icon: Film },
-    { key: 'stickers', label: 'Stickers', Icon: Smile },
+    { key: 'images', label: 'Images', Icon: Images },
+    { key: 'videos', label: 'Videos', Icon: Clapperboard },
+    { key: 'stickers', label: 'Stickers', Icon: Sticker },
   ];
 
   if (exitedScreen) {
@@ -688,30 +754,33 @@ export default function App() {
             {/* Zone 2: Desktop Category Tabs (Images · Videos · Stickers) */}
             <nav
               aria-label="Status categories"
-              className="hidden md:flex items-center gap-7 text-sm font-semibold"
+              className="hidden md:flex items-center gap-6 text-[15px] font-bold tracking-wide"
             >
-              {tabs.map(({ key, label, Icon }) => (
-                <button
-                  key={key}
-                  type="button"
-                  onClick={() => {
-                    setActiveTab(key);
-                    setViewerIndex(null);
-                    rotateScreenAds();
-                  }}
-                  className={`relative inline-flex items-center gap-1.5 py-3.5 transition-opacity whitespace-nowrap shrink-0 cursor-pointer ${
-                    activeTab === key
-                      ? 'text-white opacity-100'
-                      : 'text-white/80 hover:text-white'
-                  }`}
-                >
-                  <Icon className="h-4 w-4 shrink-0" />
-                  <span>{label}</span>
-                  {activeTab === key && (
-                    <span className="absolute inset-x-0 bottom-0 h-[3px] rounded-t-full bg-white" />
-                  )}
-                </button>
-              ))}
+              {tabs.map(({ key, label, Icon }) => {
+                const active = activeTab === key;
+                return (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => {
+                      setActiveTab(key);
+                      setViewerIndex(null);
+                      rotateScreenAds();
+                    }}
+                    className={`relative inline-flex items-center gap-2 py-4 px-2.5 transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                      active
+                        ? 'text-white opacity-100'
+                        : 'text-white/80 hover:text-white'
+                    }`}
+                  >
+                    <Icon className={`h-5 w-5 shrink-0 ${active ? 'stroke-[2.4]' : 'stroke-[2]'}`} />
+                    <span>{label}</span>
+                    {active && (
+                      <span className="absolute inset-x-1 bottom-0 h-[3.5px] rounded-t-full bg-white shadow-[0_-1px_8px_rgba(255,255,255,0.75)]" />
+                    )}
+                  </button>
+                );
+              })}
             </nav>
 
             {/* Zone 3: PWA Install + Right-side 3-Dots Menu */}
@@ -779,8 +848,8 @@ export default function App() {
           </div>
         </header>
 
-        {/* Mobile Icon + Label Category Bar (Images · Videos · Stickers) */}
-        <div className="md:hidden bg-[#EA580C] text-white">
+        {/* Mobile Styled Category Bar (Images · Videos · Stickers) — Larger Beautiful Icons & Text */}
+        <div className="md:hidden bg-gradient-to-r from-[#D9480F] via-[#EA580C] to-[#F97316] text-white border-t border-white/15">
           <div className="grid grid-cols-3">
             {tabs.map(({ key, label, Icon }) => {
               const active = activeTab === key;
@@ -793,14 +862,26 @@ export default function App() {
                     setViewerIndex(null);
                     rotateScreenAds();
                   }}
-                  className={`relative flex items-center justify-center gap-1.5 min-h-[42px] px-1 text-xs font-bold transition-opacity whitespace-nowrap cursor-pointer ${
-                    active ? 'text-white opacity-100' : 'text-white/75'
+                  className={`relative flex items-center justify-center min-h-[54px] px-1.5 transition-all whitespace-nowrap cursor-pointer ${
+                    active ? 'text-white' : 'text-white/80'
                   }`}
                 >
-                  <Icon className="h-3.5 w-3.5 shrink-0" />
-                  <span>{label}</span>
+                  <span
+                    className={`inline-flex items-center gap-2 rounded-xl px-3 py-1.5 transition-all duration-200 ${
+                      active ? 'bg-white/18 shadow-2xs scale-[1.03]' : ''
+                    }`}
+                  >
+                    <Icon
+                      className={`h-5 w-5 shrink-0 ${
+                        active ? 'stroke-[2.4] drop-shadow-xs' : 'stroke-[2]'
+                      }`}
+                    />
+                    <span className="text-[15px] font-bold tracking-wide leading-none">
+                      {label}
+                    </span>
+                  </span>
                   {active && (
-                    <span className="absolute inset-x-4 bottom-0 h-[3px] rounded-t-full bg-white" />
+                    <span className="absolute inset-x-4 bottom-0 h-[3.5px] rounded-t-full bg-white shadow-[0_-1px_8px_rgba(255,255,255,0.8)]" />
                   )}
                 </button>
               );
@@ -809,18 +890,28 @@ export default function App() {
         </div>
       </div>
 
-      {/* Pull-to-Refresh Indicator (Swipe Down to Sync Viewed WhatsApp Statuses) */}
-      {(pullDistance > 0 || isRefreshing) && (
+      {/* Silky GPU-Accelerated Pull-to-Refresh Indicator + Content Track */}
+      <div className="relative flex-1 flex flex-col overflow-x-clip">
+        {/* Smooth Floating Refresh Pill */}
         <div
-          className="flex items-center justify-center overflow-hidden transition-[height] duration-150"
-          style={{ height: `${isRefreshing ? 54 : Math.round(pullDistance * 0.7)}px` }}
+          aria-hidden={!isRefreshing && pullDistance === 0}
+          className="pointer-events-none absolute inset-x-0 top-0 z-20 flex justify-center pt-2.5 will-change-transform"
+          style={{
+            opacity: isRefreshing ? 1 : Math.min(1, pullDistance / (PULL_THRESHOLD * 0.85)),
+            transform: `translate3d(0, ${
+              isRefreshing ? 4 : Math.max(-28, pullDistance * 0.45 - 24)
+            }px, 0) scale(${isRefreshing ? 1 : Math.min(1, 0.8 + (pullDistance / MAX_PULL_DISTANCE) * 0.22)})`,
+            transition: isActivelyPulling
+              ? 'none'
+              : 'transform 320ms cubic-bezier(0.22, 1, 0.36, 1), opacity 220ms ease-out',
+          }}
         >
-          <div className="flex items-center gap-2 rounded-full bg-white px-3.5 py-1.5 text-xs font-bold text-[#EA580C] shadow-md border border-[#F5D4BC]">
+          <div className="flex items-center gap-2 rounded-full bg-white px-4 py-2 text-xs font-bold text-[#EA580C] shadow-lg border border-[#F5D4BC]">
             <Loader2
               className={`h-4 w-4 ${isRefreshing ? 'animate-spin' : ''}`}
               style={
                 !isRefreshing
-                  ? { transform: `rotate(${Math.round(pullDistance * 3.5)}deg)` }
+                  ? { transform: `rotate(${Math.round(pullDistance * 4)}deg)` }
                   : undefined
               }
             />
@@ -828,15 +919,22 @@ export default function App() {
               {isRefreshing
                 ? 'Loading WhatsApp statuses...'
                 : pullDistance >= PULL_THRESHOLD
-                  ? 'Release to load statuses'
+                  ? 'Release to refresh'
                   : 'Pull down to refresh'}
             </span>
           </div>
         </div>
-      )}
 
-      {/* Main Gallery Grid or Clean Empty State to Load Real WhatsApp Statuses */}
-      <main className="mx-auto w-full max-w-6xl flex-1 px-1.5 sm:px-3 py-2 sm:py-3 pb-16">
+        {/* Main Gallery Grid — glides smoothly downward via GPU translate3d during pull-to-refresh */}
+        <main
+          className="mx-auto w-full max-w-6xl flex-1 px-1.5 sm:px-3 py-2 sm:py-3 pb-16 will-change-transform"
+          style={{
+            transform: `translate3d(0, ${isRefreshing ? 56 : pullDistance}px, 0)`,
+            transition: isActivelyPulling
+              ? 'none'
+              : 'transform 320ms cubic-bezier(0.22, 1, 0.36, 1)',
+          }}
+        >
         {activeItems.length === 0 ? (
           <div className="mx-auto mt-8 sm:mt-14 max-w-md rounded-3xl border border-[#F5D4BC] bg-white p-6 text-center shadow-xs">
             <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-[#FFF3E8] text-[#EA580C]">
@@ -937,7 +1035,8 @@ export default function App() {
             })}
           </div>
         )}
-      </main>
+        </main>
+      </div>
 
       {/* Fixed Bottom Banner Ad Strip — refreshes automatically on every screen change */}
       {(() => {

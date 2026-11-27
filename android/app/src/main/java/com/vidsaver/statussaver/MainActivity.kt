@@ -521,7 +521,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * Full HTTP Byte-Range (206 Partial Content) streaming for instant <video> playback & seeking.
+     * Full HTTP Byte-Range (206 Partial Content) streaming for instant full-length <video> playback & seeking.
      */
     private fun serveFullMedia(
         url: String,
@@ -529,18 +529,30 @@ class MainActivity : AppCompatActivity() {
     ): WebResourceResponse? {
         return try {
             val fileUri = Uri.parse(Uri.decode(url.removePrefix(mediaPrefix)))
-            val mime = contentResolver.getType(fileUri) ?: guessMimeFromUri(fileUri)
+            val rawMime = contentResolver.getType(fileUri)
+            val mime = if (!rawMime.isNullOrBlank() && rawMime != "application/octet-stream") {
+                rawMime
+            } else {
+                guessMimeFromUri(fileUri)
+            }
             val pfd = contentResolver.openFileDescriptor(fileUri, "r") ?: return null
-            val totalLength = pfd.statSize
+            val fis = FileInputStream(pfd.fileDescriptor)
+            val totalLength = when {
+                pfd.statSize > 0L -> pfd.statSize
+                else -> try {
+                    fis.channel.size()
+                } catch (_: Exception) {
+                    -1L
+                }
+            }
 
             if (totalLength <= 0L) {
-                val stream = FileInputStream(pfd.fileDescriptor)
                 val headers = mapOf(
                     "Access-Control-Allow-Origin" to "*",
                     "Accept-Ranges" to "bytes",
                     "Cache-Control" to "public, max-age=86400"
                 )
-                return WebResourceResponse(mime, "UTF-8", 200, "OK", headers, stream)
+                return WebResourceResponse(mime, "UTF-8", 200, "OK", headers, fis)
             }
 
             val rangeHeader = requestHeaders?.entries
@@ -555,7 +567,6 @@ class MainActivity : AppCompatActivity() {
                 val end = (rawEnd ?: (totalLength - 1L)).coerceAtMost(totalLength - 1L)
                 val chunkLength = (end - start + 1L).coerceAtLeast(1L)
 
-                val fis = FileInputStream(pfd.fileDescriptor)
                 if (start > 0L) {
                     fis.channel.position(start)
                 }
@@ -571,7 +582,6 @@ class MainActivity : AppCompatActivity() {
                 return WebResourceResponse(mime, "UTF-8", 206, "Partial Content", headers, boundedStream)
             }
 
-            val fis = FileInputStream(pfd.fileDescriptor)
             val boundedStream = BoundedFileInputStream(fis, pfd, totalLength)
             val headers = mapOf(
                 "Access-Control-Allow-Origin" to "*",
@@ -653,12 +663,66 @@ class MainActivity : AppCompatActivity() {
         return Uri.parse(Uri.decode(rawEncoded))
     }
 
+    /**
+     * Copies 100% of any size/duration video or photo using a fast 256KB buffer
+     * (handles 10s, 30s, 60s+, 100MB+ full videos with zero truncation).
+     */
+    private fun copyEntireSourceToOutput(sourceUri: Uri, output: java.io.OutputStream): Long {
+        val buffer = ByteArray(256 * 1024)
+        var totalCopied = 0L
+
+        // Prefer ParcelFileDescriptor for maximum Android 10–15 SAF reliability on large videos
+        val pfd = try {
+            contentResolver.openFileDescriptor(sourceUri, "r")
+        } catch (_: Exception) {
+            null
+        }
+
+        if (pfd != null) {
+            pfd.use { descriptor ->
+                FileInputStream(descriptor.fileDescriptor).use { input ->
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read == -1) break
+                        output.write(buffer, 0, read)
+                        totalCopied += read
+                    }
+                    output.flush()
+                }
+            }
+            return totalCopied
+        }
+
+        contentResolver.openInputStream(sourceUri)?.use { input ->
+            while (true) {
+                val read = input.read(buffer)
+                if (read == -1) break
+                output.write(buffer, 0, read)
+                totalCopied += read
+            }
+            output.flush()
+        }
+        return totalCopied
+    }
+
+    private fun resolveNormalizedMime(filename: String, mimeType: String): String {
+        val guessed = guessMimeFromName(filename)
+        if (guessed.startsWith("video/")) {
+            return if (mimeType.startsWith("video/")) mimeType else guessed
+        }
+        if (mimeType.isNotBlank() && mimeType != "application/octet-stream") {
+            return mimeType
+        }
+        return guessed
+    }
+
     private fun saveMediaToGallery(virtualUrl: String, filename: String, mimeType: String): Boolean {
         return try {
             val sourceUri = resolveSourceUri(virtualUrl) ?: return false
-            val effectiveMime = mimeType.ifBlank { guessMimeFromName(filename) }
+            val effectiveMime = resolveNormalizedMime(filename, mimeType)
             val isVideo = effectiveMime.startsWith("video/")
-            val collection = if (isVideo) {
+
+            val primaryCollection = if (isVideo) {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
                 } else {
@@ -682,16 +746,27 @@ class MainActivity : AppCompatActivity() {
                 }
             }
 
-            val destUri = contentResolver.insert(collection, values) ?: return false
-            var copiedBytes = 0L
-            contentResolver.openInputStream(sourceUri)?.use { input ->
-                contentResolver.openOutputStream(destUri)?.use { output ->
-                    copiedBytes = input.copyTo(output)
-                    output.flush()
+            var destUri = contentResolver.insert(primaryCollection, values)
+
+            // Fallback to Downloads/Status Saver on Android 10+ if OEM MediaStore rejects Movies/Pictures
+            if (destUri == null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val fallbackValues = ContentValues().apply {
+                    put(MediaStore.MediaColumns.DISPLAY_NAME, filename)
+                    put(MediaStore.MediaColumns.MIME_TYPE, effectiveMime)
+                    put(MediaStore.MediaColumns.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/Status Saver")
+                    put(MediaStore.MediaColumns.IS_PENDING, 1)
                 }
+                destUri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, fallbackValues)
             }
+
+            val targetUri = destUri ?: return false
+            var copiedBytes = 0L
+            contentResolver.openOutputStream(targetUri, "w")?.use { output ->
+                copiedBytes = copyEntireSourceToOutput(sourceUri, output)
+            }
+
             if (copiedBytes <= 0L) {
-                contentResolver.delete(destUri, null, null)
+                contentResolver.delete(targetUri, null, null)
                 return false
             }
 
@@ -699,7 +774,7 @@ class MainActivity : AppCompatActivity() {
                 val doneValues = ContentValues().apply {
                     put(MediaStore.MediaColumns.IS_PENDING, 0)
                 }
-                contentResolver.update(destUri, doneValues, null, null)
+                contentResolver.update(targetUri, doneValues, null, null)
             }
             true
         } catch (_: Exception) {
@@ -715,17 +790,14 @@ class MainActivity : AppCompatActivity() {
     ): Boolean {
         return try {
             val sourceUri = resolveSourceUri(virtualUrl) ?: return false
-            val effectiveMime = mimeType.ifBlank { guessMimeFromName(filename) }
+            val effectiveMime = resolveNormalizedMime(filename, mimeType)
             val safeFileName = filename.replace(Regex("[^a-zA-Z0-9._-]"), "_")
             val shareDir = File(cacheDir, "shared_statuses").apply { mkdirs() }
             val tempFile = File(shareDir, safeFileName)
 
             var copiedBytes = 0L
-            contentResolver.openInputStream(sourceUri)?.use { input ->
-                FileOutputStream(tempFile).use { output ->
-                    copiedBytes = input.copyTo(output)
-                    output.flush()
-                }
+            FileOutputStream(tempFile).use { output ->
+                copiedBytes = copyEntireSourceToOutput(sourceUri, output)
             }
             if (copiedBytes <= 0L || !tempFile.exists()) return false
 
@@ -790,7 +862,12 @@ class MainActivity : AppCompatActivity() {
     private fun guessMimeFromName(name: String): String {
         val lower = name.lowercase()
         return when {
-            lower.endsWith(".mp4") || lower.endsWith(".3gp") || lower.endsWith(".mkv") -> "video/mp4"
+            lower.endsWith(".webm") -> "video/webm"
+            lower.endsWith(".mp4") ||
+                lower.endsWith(".3gp") ||
+                lower.endsWith(".mkv") ||
+                lower.endsWith(".mov") ||
+                lower.endsWith(".m4v") -> "video/mp4"
             lower.endsWith(".webp") -> "image/webp"
             lower.endsWith(".png") -> "image/png"
             else -> "image/jpeg"
@@ -843,6 +920,6 @@ class MainActivity : AppCompatActivity() {
     companion object {
         private const val KEY_TREE_URI = "wa_tree_uri"
         private const val KEY_CACHE_VERSION = "web_cache_ver"
-        private const val CACHE_VERSION = 3
+        private const val CACHE_VERSION = 4
     }
 }

@@ -53,14 +53,26 @@ export function normalizeNativeStatuses(
     if (!entry?.name || !entry?.url || entry.name.startsWith('.nomedia')) continue;
     const kind = classifyStatusFile(entry.name, entry.mimeType ?? '');
     if (!kind) continue;
+    const rawMime = (entry.mimeType || '').trim().toLowerCase();
+    const normalizedMime =
+      kind === 'video'
+        ? rawMime.startsWith('video/')
+          ? rawMime
+          : 'video/mp4'
+        : kind === 'sticker'
+          ? rawMime.startsWith('image/')
+            ? rawMime
+            : 'image/webp'
+          : rawMime.startsWith('image/')
+            ? rawMime
+            : 'image/jpeg';
+
     items.push({
       id: entry.id || `native_${entry.name}_${entry.createdAt ?? 0}`,
       name: entry.name,
       title: entry.name.replace(/\.[^/.]+$/, '').replace(/[_-]+/g, ' '),
       kind,
-      mimeType:
-        entry.mimeType ||
-        (kind === 'video' ? 'video/mp4' : kind === 'sticker' ? 'image/webp' : 'image/jpeg'),
+      mimeType: normalizedMime,
       size: entry.size ?? 0,
       durationSec: entry.durationSec,
       createdAt: entry.createdAt ?? Date.now(),
