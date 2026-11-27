@@ -176,6 +176,8 @@ class MainActivity : AppCompatActivity() {
             databaseEnabled = true
             mediaPlaybackRequiresUserGesture = false
             allowFileAccess = true
+            allowContentAccess = true
+            loadsImagesAutomatically = true
             cacheMode = WebSettings.LOAD_DEFAULT
             mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
             // Clean Chrome Mobile UA so Google AdSense serves responsive ads cleanly
@@ -258,6 +260,10 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         pushStatusesAsync()
+        // Follow-up scan after 700ms so freshly viewed WhatsApp statuses still flushing to storage are never missed
+        if (::webView.isInitialized) {
+            webView.postDelayed({ pushStatusesAsync() }, 700L)
+        }
         applyFullscreenMode(isFullscreenMode)
 
         val leftAt = leftAppAtMs
@@ -353,7 +359,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * Ultra-fast single-cursor SAF scan.
+     * Ultra-fast complete SAF scan: scans the granted folder AND nested subfolders (up to depth 3)
+     * so no WhatsApp photos, videos, or stickers are ever missed.
      */
     private fun queryStatusesFast(): String {
         val saved = prefs.getString(KEY_TREE_URI, null) ?: return "[]"
@@ -364,7 +371,6 @@ class MainActivity : AppCompatActivity() {
             return "[]"
         }
 
-        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, treeDocId)
         val projection = arrayOf(
             DocumentsContract.Document.COLUMN_DOCUMENT_ID,
             DocumentsContract.Document.COLUMN_DISPLAY_NAME,
@@ -373,8 +379,11 @@ class MainActivity : AppCompatActivity() {
             DocumentsContract.Document.COLUMN_LAST_MODIFIED
         )
 
-        val arr = JSONArray()
-        try {
+        val collected = LinkedHashMap<String, JSONObject>()
+
+        fun scanDirectory(parentDocId: String, depth: Int) {
+            if (depth > 3) return
+            val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
             contentResolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
                 val idxId = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
                 val idxName = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
@@ -385,20 +394,42 @@ class MainActivity : AppCompatActivity() {
                 while (cursor.moveToNext()) {
                     val docId = if (idxId >= 0) cursor.getString(idxId) else continue
                     val name = if (idxName >= 0) cursor.getString(idxName) else continue
-                    if (name.isNullOrBlank() || name.startsWith(".nomedia")) continue
+                    if (name.isNullOrBlank()) continue
+                    val lowerName = name.lowercase()
+                    if (
+                        lowerName == ".nomedia" ||
+                        lowerName.startsWith(".pending") ||
+                        lowerName.startsWith(".trashed") ||
+                        lowerName.endsWith(".tmp") ||
+                        lowerName.endsWith(".part")
+                    ) continue
 
-                    val mimeRaw = if (idxMime >= 0) cursor.getString(idxMime) ?: "" else ""
-                    if (mimeRaw == DocumentsContract.Document.MIME_TYPE_DIR) continue
-
-                    val mime = if (mimeRaw.isNotBlank()) mimeRaw else guessMimeFromName(name)
-                    val size = if (idxSize >= 0) cursor.getLong(idxSize) else 0L
-                    val lastMod = if (idxMod >= 0) cursor.getLong(idxMod) else 0L
+                    val mimeRaw = if (idxMime >= 0) cursor.getString(idxMime)?.trim() ?: "" else ""
+                    if (mimeRaw == DocumentsContract.Document.MIME_TYPE_DIR) {
+                        scanDirectory(docId, depth + 1)
+                        continue
+                    }
 
                     val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+                    val isGenericMime = mimeRaw.isBlank() ||
+                        mimeRaw.equals("application/octet-stream", ignoreCase = true) ||
+                        mimeRaw.equals("binary/octet-stream", ignoreCase = true)
+
+                    val mime = when {
+                        !isGenericMime -> mimeRaw
+                        else -> {
+                            val guessed = guessMimeFromName(name)
+                            if (guessed.isNotBlank()) guessed
+                            else contentResolver.getType(docUri) ?: "image/jpeg"
+                        }
+                    }
+
+                    val size = if (idxSize >= 0) cursor.getLong(idxSize) else 0L
+                    val lastMod = if (idxMod >= 0) cursor.getLong(idxMod) else 0L
                     val encodedUri = Uri.encode(docUri.toString())
 
                     val item = JSONObject().apply {
-                        put("id", "wa_${name}_$lastMod")
+                        put("id", "wa_${docId.hashCode()}_${name}_$lastMod")
                         put("name", name)
                         put("url", mediaPrefix + encodedUri)
                         put("thumbUrl", thumbPrefix + encodedUri)
@@ -406,13 +437,22 @@ class MainActivity : AppCompatActivity() {
                         put("size", size)
                         put("createdAt", lastMod)
                     }
-                    arr.put(item)
+                    collected[docId] = item
                 }
             }
-        } catch (_: Exception) {
-            return cachedStatusesJson
         }
 
+        try {
+            scanDirectory(treeDocId, 0)
+        } catch (_: Exception) {
+            if (collected.isEmpty()) return cachedStatusesJson
+        }
+
+        val sorted = collected.values.sortedByDescending { it.optLong("createdAt", 0L) }
+        val arr = JSONArray()
+        for (obj in sorted) {
+            arr.put(obj)
+        }
         return arr.toString()
     }
 
@@ -861,6 +901,26 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun shareAppLinkNatively(title: String, text: String): Boolean {
+        return try {
+            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_SUBJECT, title)
+                putExtra(Intent.EXTRA_TEXT, text)
+            }
+            val chooser = Intent.createChooser(sendIntent, "Share $title")
+            runOnUiThread {
+                try {
+                    startActivity(chooser)
+                } catch (_: Exception) {
+                }
+            }
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     private fun guessMimeFromUri(uri: Uri): String = guessMimeFromName(uri.toString())
 
     private fun guessMimeFromName(name: String): String {
@@ -871,9 +931,18 @@ class MainActivity : AppCompatActivity() {
                 lower.endsWith(".3gp") ||
                 lower.endsWith(".mkv") ||
                 lower.endsWith(".mov") ||
-                lower.endsWith(".m4v") -> "video/mp4"
+                lower.endsWith(".m4v") ||
+                lower.endsWith(".avi") ||
+                lower.endsWith(".mpeg") ||
+                lower.endsWith(".mpg") ||
+                lower.endsWith(".ts") ||
+                lower.endsWith(".flv") -> "video/mp4"
             lower.endsWith(".webp") -> "image/webp"
             lower.endsWith(".png") -> "image/png"
+            lower.endsWith(".gif") -> "image/gif"
+            lower.endsWith(".heic") || lower.endsWith(".heif") -> "image/heic"
+            lower.endsWith(".bmp") -> "image/bmp"
+            lower.endsWith(".avif") -> "image/avif"
             else -> "image/jpeg"
         }
     }
@@ -919,11 +988,16 @@ class MainActivity : AppCompatActivity() {
         ): Boolean {
             return shareMediaNatively(virtualUrl, filename, mimeType, whatsappOnly)
         }
+
+        @JavascriptInterface
+        fun shareAppLink(title: String, text: String): Boolean {
+            return shareAppLinkNatively(title, text)
+        }
     }
 
     companion object {
         private const val KEY_TREE_URI = "wa_tree_uri"
         private const val KEY_CACHE_VERSION = "web_cache_ver"
-        private const val CACHE_VERSION = 5
+        private const val CACHE_VERSION = 6
     }
 }

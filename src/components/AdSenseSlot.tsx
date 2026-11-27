@@ -55,12 +55,23 @@ export const AdSenseSlot: React.FC<AdSenseSlotProps> = ({
     const el = insRef.current;
     if (!el) return;
 
-    try {
-      (window.adsbygoogle = window.adsbygoogle || []).push({});
-    } catch {
-      setAdStatus('unfilled');
-      return;
-    }
+    let cancelled = false;
+    let rafId = 0;
+
+    const pushAd = (attempt = 0) => {
+      if (cancelled || !el) return;
+      if (el.offsetWidth <= 0 && attempt < 8) {
+        rafId = window.requestAnimationFrame(() => pushAd(attempt + 1));
+        return;
+      }
+      try {
+        (window.adsbygoogle = window.adsbygoogle || []).push({});
+      } catch {
+        setAdStatus('unfilled');
+      }
+    };
+
+    pushAd(0);
 
     const checkStatus = () => {
       const status = el.getAttribute('data-ad-status');
@@ -78,9 +89,11 @@ export const AdSenseSlot: React.FC<AdSenseSlotProps> = ({
       if (el.getAttribute('data-ad-status') !== 'filled') {
         setAdStatus('unfilled');
       }
-    }, 3500);
+    }, 5500);
 
     return () => {
+      cancelled = true;
+      if (rafId) window.cancelAnimationFrame(rafId);
       observer.disconnect();
       window.clearTimeout(safetyTimer);
     };

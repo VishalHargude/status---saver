@@ -31,6 +31,7 @@ declare global {
         mimeType: string,
         whatsappOnly: boolean
       ) => boolean;
+      shareAppLink?: (title: string, text: string) => boolean;
     };
     __handleAppBack?: () => boolean;
     __onAppRevisit?: (awayMs: number) => void;
@@ -41,8 +42,8 @@ declare global {
   }
 }
 
-const IMAGE_EXT = new Set(['jpg', 'jpeg', 'png', 'gif', 'avif']);
-const VIDEO_EXT = new Set(['mp4', 'webm', 'mov', '3gp', 'm4v']);
+const IMAGE_EXT = new Set(['jpg', 'jpeg', 'png', 'gif', 'avif', 'heic', 'heif', 'bmp', 'jfif']);
+const VIDEO_EXT = new Set(['mp4', 'webm', 'mov', '3gp', 'm4v', 'mkv', 'avi', 'mpeg', 'mpg', 'ts', 'flv']);
 const STICKER_EXT = new Set(['webp']);
 
 export function normalizeNativeStatuses(
@@ -111,10 +112,15 @@ export function formatDuration(seconds?: number): string {
 }
 
 export function classifyStatusFile(name: string, mimeType: string): MediaKind | null {
-  const ext = name.split('.').pop()?.toLowerCase() ?? '';
-  if (STICKER_EXT.has(ext) || mimeType === 'image/webp') return 'sticker';
-  if (mimeType.startsWith('video/') || VIDEO_EXT.has(ext)) return 'video';
-  if (mimeType.startsWith('image/') || IMAGE_EXT.has(ext)) return 'image';
+  const trimmedName = name.trim();
+  const ext = trimmedName.includes('.')
+    ? trimmedName.split('.').pop()?.toLowerCase() ?? ''
+    : '';
+  const mime = (mimeType || '').trim().toLowerCase();
+
+  if (STICKER_EXT.has(ext) || mime === 'image/webp') return 'sticker';
+  if (VIDEO_EXT.has(ext) || mime.startsWith('video/')) return 'video';
+  if (IMAGE_EXT.has(ext) || mime.startsWith('image/')) return 'image';
   return null;
 }
 

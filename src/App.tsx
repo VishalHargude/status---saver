@@ -2,17 +2,23 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Check,
   Clapperboard,
+  Copy,
   ExternalLink,
   FolderOpen,
   Images,
   Info,
   Loader2,
+  Lock,
   LogOut,
+  Mail,
+  MessageCircle,
   MoreVertical,
+  Send,
   Share2,
   ShieldCheck,
   Sticker,
   WifiOff,
+  X,
 } from 'lucide-react';
 import { StatusItem, TabKey } from './types';
 import {
@@ -75,18 +81,24 @@ export default function App() {
   const [savingId, setSavingId] = useState<string | null>(null);
   const [viewerIndex, setViewerIndex] = useState<number | null>(null);
 
-  // Ultra-smooth GPU-composited pull-to-refresh + horizontal tab swipe gesture state
+  // Ultra-smooth GPU-composited pull-to-refresh + true 3-pane ViewPager horizontal swipe
   const [pullDistance, setPullDistance] = useState(0);
   const [tabSwipeX, setTabSwipeX] = useState(0);
+  const [isDraggingTab, setIsDraggingTab] = useState(false);
   const [isActivelyPulling, setIsActivelyPulling] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const [viewportWidth, setViewportWidth] = useState<number>(() =>
+    typeof window !== 'undefined' ? window.innerWidth : 390
+  );
   const touchStartYRef = useRef<number | null>(null);
   const touchStartXRef = useRef<number | null>(null);
+  const touchStartTimeRef = useRef<number>(0);
   const gestureAxisRef = useRef<'none' | 'pull' | 'tab'>('none');
   const isPullingRef = useRef(false);
 
   const [menuOpen, setMenuOpen] = useState(false);
   const [showAbout, setShowAbout] = useState(false);
+  const [showShareAppModal, setShowShareAppModal] = useState(false);
   const [showExitModal, setShowExitModal] = useState(false);
   const [showFullPageAd, setShowFullPageAd] = useState(false);
   const [exitedScreen, setExitedScreen] = useState(false);
@@ -123,7 +135,7 @@ export default function App() {
   }, []);
 
   const applyLiveStatuses = useCallback((nextItems: StatusItem[]) => {
-    const signature = nextItems.map((i) => `${i.id}:${i.createdAt}`).join('|');
+    const signature = nextItems.map((i) => `${i.id}:${i.createdAt}:${i.size}`).join('|');
     if (signature === lastLiveSignatureRef.current) return;
     lastLiveSignatureRef.current = signature;
     setViewedStatuses(nextItems);
@@ -231,9 +243,10 @@ export default function App() {
     };
   }, [waFolderHandle, syncRealtimeStatuses, applyLiveStatuses]);
 
-  // Track responsive grid columns so inline ads appear strictly after every 2 rows
+  // Track responsive grid columns + viewport width for inline ads and 1:1 ViewPager swipe
   useEffect(() => {
     const updateCols = () => {
+      setViewportWidth(window.innerWidth);
       if (window.innerWidth >= 768) setGridCols(4);
       else if (window.innerWidth >= 640) setGridCols(3);
       else setGridCols(2);
@@ -340,6 +353,7 @@ export default function App() {
     viewerIndex,
     menuOpen,
     showAbout,
+    showShareAppModal,
     showPermissionPrompt,
     showExitModal,
     activeTab,
@@ -349,6 +363,7 @@ export default function App() {
     viewerIndex,
     menuOpen,
     showAbout,
+    showShareAppModal,
     showPermissionPrompt,
     showExitModal,
     activeTab,
@@ -369,6 +384,10 @@ export default function App() {
       }
       if (s.menuOpen) {
         setMenuOpen(false);
+        return true;
+      }
+      if (s.showShareAppModal) {
+        setShowShareAppModal(false);
         return true;
       }
       if (s.showAbout) {
@@ -470,7 +489,7 @@ export default function App() {
     setIsRefreshing(true);
     try {
       const synced = await syncRealtimeStatuses(waFolderHandle, true);
-      if (synced) {
+      if (synced || hasPermission) {
         showToast('WhatsApp statuses refreshed!');
       } else {
         await handleRequestFolderPermission();
@@ -481,21 +500,29 @@ export default function App() {
         setPullDistance(0);
       }, 520);
     }
-  }, [isRefreshing, syncRealtimeStatuses, waFolderHandle, showToast, handleRequestFolderPermission]);
+  }, [isRefreshing, syncRealtimeStatuses, waFolderHandle, hasPermission, showToast, handleRequestFolderPermission]);
 
   const handleTouchStart = useCallback(
     (e: React.TouchEvent<HTMLDivElement>) => {
-      if (viewerIndex !== null || showAbout || showExitModal || showPermissionPrompt || showFullPageAd) {
+      if (
+        viewerIndex !== null ||
+        showAbout ||
+        showShareAppModal ||
+        showExitModal ||
+        showPermissionPrompt ||
+        showFullPageAd
+      ) {
         return;
       }
       if (e.touches.length === 1) {
         touchStartYRef.current = e.touches[0].clientY;
         touchStartXRef.current = e.touches[0].clientX;
+        touchStartTimeRef.current = Date.now();
         gestureAxisRef.current = 'none';
         isPullingRef.current = true;
       }
     },
-    [viewerIndex, showAbout, showExitModal, showPermissionPrompt, showFullPageAd]
+    [viewerIndex, showAbout, showShareAppModal, showExitModal, showPermissionPrompt, showFullPageAd]
   );
 
   const handleTouchMove = useCallback(
@@ -510,11 +537,13 @@ export default function App() {
       const absY = Math.abs(deltaY);
 
       // Lock axis cleanly on first deliberate drag movement
-      if (gestureAxisRef.current === 'none' && (absX > 10 || absY > 10)) {
-        if (absX > absY * 1.25) {
+      if (gestureAxisRef.current === 'none' && (absX > 9 || absY > 9)) {
+        if (absX > absY * 1.15) {
           gestureAxisRef.current = 'tab';
+          setIsDraggingTab(true);
         } else if (deltaY > 0 && window.scrollY <= 1 && !isRefreshing) {
           gestureAxisRef.current = 'pull';
+          setIsActivelyPulling(true);
         } else {
           // Normal vertical page scroll — release gesture tracking immediately
           isPullingRef.current = false;
@@ -527,10 +556,11 @@ export default function App() {
         const pushingEdge =
           (deltaX > 0 && currentIdx === 0) ||
           (deltaX < 0 && currentIdx === TAB_ORDER.length - 1);
-        const factor = pushingEdge ? 0.16 : 0.42;
-        const clamped = Math.max(-96, Math.min(96, Math.round(deltaX * factor)));
-        if (!isActivelyPulling) setIsActivelyPulling(true);
-        setTabSwipeX(clamped);
+        const maxDrag = Math.max(260, viewportWidth * 0.92);
+        const nextX = pushingEdge
+          ? Math.round(deltaX * 0.22)
+          : Math.max(-maxDrag, Math.min(maxDrag, Math.round(deltaX)));
+        setTabSwipeX(nextX);
         return;
       }
 
@@ -546,31 +576,41 @@ export default function App() {
         }
       }
     },
-    [activeTab, isRefreshing, isActivelyPulling]
+    [activeTab, viewportWidth, isRefreshing, isActivelyPulling]
   );
 
   const handleTouchEnd = useCallback(() => {
     if (!isPullingRef.current) return;
     const axis = gestureAxisRef.current;
+    const elapsedMs = Math.max(1, Date.now() - touchStartTimeRef.current);
     isPullingRef.current = false;
     gestureAxisRef.current = 'none';
     touchStartYRef.current = null;
     touchStartXRef.current = null;
     setIsActivelyPulling(false);
+    setIsDraggingTab(false);
 
     if (axis === 'tab') {
       const currentIdx = TAB_ORDER.indexOf(activeTab);
-      // Swipe left -> next tab (Images -> Videos -> Stickers); swipe right -> prev tab
-      if (tabSwipeX <= -TAB_SWIPE_THRESHOLD * 0.65 && currentIdx < TAB_ORDER.length - 1) {
+      const velocity = tabSwipeX / elapsedMs; // px per ms
+      const distanceThreshold = Math.max(TAB_SWIPE_THRESHOLD, viewportWidth * 0.18);
+      const goNext =
+        (tabSwipeX <= -distanceThreshold || (velocity < -0.32 && tabSwipeX < -24)) &&
+        currentIdx < TAB_ORDER.length - 1;
+      const goPrev =
+        (tabSwipeX >= distanceThreshold || (velocity > 0.32 && tabSwipeX > 24)) &&
+        currentIdx > 0;
+
+      if (goNext) {
         setActiveTab(TAB_ORDER[currentIdx + 1]);
         setViewerIndex(null);
         rotateScreenAds();
-        window.scrollTo({ top: 0 });
-      } else if (tabSwipeX >= TAB_SWIPE_THRESHOLD * 0.65 && currentIdx > 0) {
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      } else if (goPrev) {
         setActiveTab(TAB_ORDER[currentIdx - 1]);
         setViewerIndex(null);
         rotateScreenAds();
-        window.scrollTo({ top: 0 });
+        window.scrollTo({ top: 0, behavior: 'smooth' });
       }
       setTabSwipeX(0);
       return;
@@ -584,7 +624,7 @@ export default function App() {
         setPullDistance(0);
       }
     }
-  }, [activeTab, tabSwipeX, pullDistance, handlePullRefresh, rotateScreenAds]);
+  }, [activeTab, tabSwipeX, viewportWidth, pullDistance, handlePullRefresh, rotateScreenAds]);
 
   const handleFilesSelected = useCallback(
     (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -602,7 +642,7 @@ export default function App() {
             if (!map.has(item.id)) map.set(item.id, item);
           }
           const merged = Array.from(map.values()).sort((a, b) => b.createdAt - a.createdAt);
-          lastLiveSignatureRef.current = merged.map((i) => `${i.id}:${i.createdAt}`).join('|');
+          lastLiveSignatureRef.current = merged.map((i) => `${i.id}:${i.createdAt}:${i.size}`).join('|');
           return merged;
         });
         showToast(`${scanned.length} WhatsApp statuses loaded!`);
@@ -614,29 +654,37 @@ export default function App() {
 
   const savedIdSet = useMemo(() => new Set(savedItems.map((item) => item.id)), [savedItems]);
 
-  // Only show real WhatsApp statuses (no default/fake demo images, videos, or stickers)
-  const activeItems = useMemo(() => {
-    switch (activeTab) {
-      case 'images':
-        return viewedStatuses.filter((i) => i.kind === 'image');
-      case 'videos':
-        return viewedStatuses.filter((i) => i.kind === 'video');
-      case 'stickers':
-        return viewedStatuses.filter((i) => i.kind === 'sticker');
-    }
-  }, [activeTab, viewedStatuses]);
+  // Pre-compute all 3 tabs so the 3-pane ViewPager glides smoothly with ZERO sudden jump
+  const itemsByTab = useMemo<Record<TabKey, StatusItem[]>>(
+    () => ({
+      images: viewedStatuses.filter((i) => i.kind === 'image'),
+      videos: viewedStatuses.filter((i) => i.kind === 'video'),
+      stickers: viewedStatuses.filter((i) => i.kind === 'sticker'),
+    }),
+    [viewedStatuses]
+  );
 
-  const itemChunks = useMemo(() => {
+  const activeTabIndex = TAB_ORDER.indexOf(activeTab);
+  const activeItems = itemsByTab[activeTab];
+
+  const chunksByTab = useMemo(() => {
     const twoRowSize = gridCols * 2;
-    const chunks: { items: StatusItem[]; startIndex: number }[] = [];
-    for (let i = 0; i < activeItems.length; i += twoRowSize) {
-      chunks.push({
-        items: activeItems.slice(i, i + twoRowSize),
-        startIndex: i,
-      });
-    }
-    return chunks;
-  }, [activeItems, gridCols]);
+    const buildChunks = (list: StatusItem[]) => {
+      const chunks: { items: StatusItem[]; startIndex: number }[] = [];
+      for (let i = 0; i < list.length; i += twoRowSize) {
+        chunks.push({
+          items: list.slice(i, i + twoRowSize),
+          startIndex: i,
+        });
+      }
+      return chunks;
+    };
+    return {
+      images: buildChunks(itemsByTab.images),
+      videos: buildChunks(itemsByTab.videos),
+      stickers: buildChunks(itemsByTab.stickers),
+    };
+  }, [itemsByTab, gridCols]);
 
   const handleSaveToGallery = useCallback(
     async (item: StatusItem) => {
@@ -698,28 +746,38 @@ export default function App() {
     [showToast, triggerFullPageAd]
   );
 
+  const appShareUrl = 'https://status-saver-bxgq.vercel.app';
+  const appShareMessage =
+    'Save WhatsApp Status Images, Videos & Stickers directly to your phone gallery with Status Saver (Powered by VidSaver.in)!\n\n' +
+    appShareUrl;
+
   const handleShareApp = useCallback(async () => {
     setMenuOpen(false);
-    const shareUrl = window.location.href;
-    if (typeof navigator !== 'undefined' && navigator.share) {
+
+    // 1. Native Android APK Share Sheet (shows WhatsApp, Telegram, Gmail, Bluetooth, etc.)
+    const bridge = typeof window !== 'undefined' ? window.AndroidStatusBridge : undefined;
+    if (bridge && typeof bridge.shareAppLink === 'function') {
+      const launched = bridge.shareAppLink('Status Saver', appShareMessage);
+      if (launched) return;
+    }
+
+    // 2. Mobile Browser Web Share Sheet
+    if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
       try {
         await navigator.share({
           title: 'Status Saver',
           text: 'Save WhatsApp Status Images, Videos & Stickers straight to Gallery!',
-          url: shareUrl,
+          url: appShareUrl,
         });
         return;
-      } catch {
-        // user cancelled
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') return;
       }
     }
-    try {
-      await navigator.clipboard.writeText(shareUrl);
-      showToast('App link copied to share!');
-    } catch {
-      showToast('Share Status Saver with your friends!');
-    }
-  }, [showToast]);
+
+    // 3. Always show rich Share App Options dialog (WhatsApp, Telegram, Facebook, Email, Copy Link)
+    setShowShareAppModal(true);
+  }, [appShareMessage]);
 
   const handleStayInApp = () => {
     setShowExitModal(false);
@@ -912,8 +970,8 @@ export default function App() {
           </div>
         </header>
 
-        {/* Mobile Styled Category Bar (Images · Videos · Stickers) — Unified Solid #EA580C */}
-        <div className="md:hidden bg-[#EA580C] text-white">
+        {/* Mobile Styled Category Bar (Images · Videos · Stickers) — Unified Solid #EA580C with Live Gliding Indicator */}
+        <div className="md:hidden relative bg-[#EA580C] text-white">
           <div className="grid grid-cols-3">
             {tabs.map(({ key, label, Icon }) => {
               const active = activeTab === key;
@@ -926,7 +984,7 @@ export default function App() {
                     setViewerIndex(null);
                     rotateScreenAds();
                   }}
-                  className={`relative flex items-center justify-center min-h-[54px] px-1.5 transition-all whitespace-nowrap cursor-pointer ${
+                  className={`relative flex items-center justify-center min-h-[54px] px-1.5 transition-colors duration-200 whitespace-nowrap cursor-pointer ${
                     active ? 'text-white' : 'text-white/80'
                   }`}
                 >
@@ -944,18 +1002,30 @@ export default function App() {
                       {label}
                     </span>
                   </span>
-                  {active && (
-                    <span className="absolute inset-x-4 bottom-0 h-[3.5px] rounded-t-full bg-white shadow-[0_-1px_8px_rgba(255,255,255,0.8)]" />
-                  )}
                 </button>
               );
             })}
           </div>
+          {/* Continuously Gliding White Active Tab Indicator */}
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute bottom-0 left-0 w-1/3 px-4 will-change-transform"
+            style={{
+              transform: `translate3d(${
+                (activeTabIndex - tabSwipeX / Math.max(320, viewportWidth)) * 100
+              }%, 0, 0)`,
+              transition: isDraggingTab
+                ? 'none'
+                : 'transform 340ms cubic-bezier(0.22, 1, 0.36, 1)',
+            }}
+          >
+            <div className="h-[3.5px] w-full rounded-t-full bg-white shadow-[0_-1px_8px_rgba(255,255,255,0.85)]" />
+          </div>
         </div>
       </div>
 
-      {/* Silky GPU-Accelerated Pull-to-Refresh Indicator + Content Track */}
-      <div className="relative flex-1 flex flex-col overflow-x-clip">
+      {/* Silky GPU-Accelerated Pull-to-Refresh Indicator + True 3-Pane ViewPager */}
+      <div className="relative flex-1 flex flex-col overflow-x-hidden">
         {/* Smooth Floating Refresh Pill */}
         <div
           aria-hidden={!isRefreshing && pullDistance === 0}
@@ -989,117 +1059,173 @@ export default function App() {
           </div>
         </div>
 
-        {/* Main Gallery Grid — glides smoothly on pull-to-refresh AND horizontal tab swipe */}
-        <main
-          className="mx-auto w-full max-w-6xl flex-1 px-1.5 sm:px-3 py-2 sm:py-3 pb-16 will-change-transform"
+        {/* Vertical Pull-to-Refresh Wrapper */}
+        <div
+          className="flex-1 w-full will-change-transform"
           style={{
-            transform: `translate3d(${tabSwipeX}px, ${isRefreshing ? 56 : pullDistance}px, 0)`,
+            transform: `translate3d(0, ${isRefreshing ? 56 : pullDistance}px, 0)`,
             transition: isActivelyPulling
               ? 'none'
-              : 'transform 280ms cubic-bezier(0.22, 1, 0.36, 1)',
+              : 'transform 320ms cubic-bezier(0.22, 1, 0.36, 1)',
           }}
         >
-        {activeItems.length === 0 ? (
-          <div className="mx-auto mt-8 sm:mt-14 max-w-md rounded-3xl border border-[#F5D4BC] bg-white p-6 text-center shadow-xs">
-            <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-[#FFF3E8] text-[#EA580C]">
-              <FolderOpen className="h-7 w-7" />
-            </div>
-
-            <h2 className="mt-4 text-lg font-bold text-[#1C1410]">
-              {hasPermission
-                ? 'Pull Down to Load New Statuses'
-                : 'Allow WhatsApp Folder Access'}
-            </h2>
-
-            <p className="mt-2 text-xs sm:text-sm leading-relaxed text-[#6B5446]">
-              {hasPermission
-                ? 'View any status in WhatsApp, then swipe down from top of screen to see it here instantly.'
-                : 'Grant one-time folder permission so your viewed WhatsApp photos, videos, and stickers load automatically.'}
-            </p>
-
-            <button
-              type="button"
-              onClick={handleRequestFolderPermission}
-              className="mt-5 inline-flex w-full items-center justify-center gap-2 min-h-[46px] rounded-xl bg-gradient-to-r from-[#EA580C] to-[#F97316] px-5 text-sm font-bold text-white shadow-sm hover:brightness-105 active:scale-[0.99] transition-all cursor-pointer"
-            >
-              <ShieldCheck className="h-4 w-4 shrink-0" />
-              <span>Allow Folder Permission</span>
-            </button>
-          </div>
-        ) : (
-          <div className="space-y-2">
-            {itemChunks.map((chunk, chunkIdx) => {
-              // Show Google AdSense inline ad strip cleanly inside Images & Videos feeds
-              const showInlineAd =
-                chunk.items.length >= 2 || chunkIdx < itemChunks.length - 1;
-              const inlineAd = getAdCreative(adSeed + chunkIdx + 1);
+          {/* True 3-Pane Horizontal ViewPager Track (Images | Videos | Stickers) */}
+          <div
+            className="flex w-[300%] items-start will-change-transform"
+            style={{
+              transform: `translate3d(calc(${-activeTabIndex * (100 / 3)}% + ${tabSwipeX}px), 0, 0)`,
+              transition: isDraggingTab
+                ? 'none'
+                : 'transform 340ms cubic-bezier(0.22, 1, 0.36, 1)',
+            }}
+          >
+            {TAB_ORDER.map((tabKey) => {
+              const tabItems = itemsByTab[tabKey];
+              const tabChunks = chunksByTab[tabKey];
+              const isPaneActive = tabKey === activeTab;
+              const emptyTitle =
+                tabKey === 'images'
+                  ? 'No Status Images Yet'
+                  : tabKey === 'videos'
+                    ? 'No Status Videos Yet'
+                    : 'No Status Stickers Yet';
+              const emptySubtitle =
+                tabKey === 'stickers'
+                  ? 'Sticker statuses viewed in WhatsApp will appear here automatically. Pull down anytime to refresh.'
+                  : 'View any status in WhatsApp, then pull down from the top of the screen to see it here instantly.';
+              const EmptyIcon =
+                tabKey === 'images' ? Images : tabKey === 'videos' ? Clapperboard : Sticker;
 
               return (
-                <React.Fragment key={`${activeTab}_chunk_${chunkIdx}`}>
-                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-1.5 sm:gap-2">
-                    {chunk.items.map((item, offset) => (
-                      <StatusCard
-                        key={item.id}
-                        item={item}
-                        isSaved={savedIdSet.has(item.id)}
-                        onOpen={() => {
-                          rotateScreenAds();
-                          setViewerIndex(chunk.startIndex + offset);
-                        }}
-                      />
-                    ))}
-                  </div>
+                <main
+                  key={tabKey}
+                  aria-hidden={!isPaneActive}
+                  className="w-1/3 shrink-0 min-h-[65vh]"
+                >
+                  <div className="mx-auto w-full max-w-6xl px-1.5 sm:px-3 py-2 sm:py-3 pb-16">
+                    {tabItems.length === 0 ? (
+                      hasPermission ? (
+                        <div className="mx-auto mt-10 sm:mt-16 max-w-md rounded-3xl border border-[#F5D4BC] bg-white p-6 text-center shadow-xs">
+                          <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-[#FFF3E8] text-[#EA580C]">
+                            <EmptyIcon className="h-7 w-7" />
+                          </div>
+                          <h2 className="mt-4 text-lg font-bold text-[#1C1410]">
+                            {emptyTitle}
+                          </h2>
+                          <p className="mt-2 text-xs sm:text-sm leading-relaxed text-[#6B5446]">
+                            {emptySubtitle}
+                          </p>
+                        </div>
+                      ) : (
+                        <div className="mx-auto mt-8 sm:mt-14 max-w-md rounded-3xl border border-[#F5D4BC] bg-white p-6 text-center shadow-xs">
+                          <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-[#FFF3E8] text-[#EA580C]">
+                            <FolderOpen className="h-7 w-7" />
+                          </div>
 
-                  {/* Full-width Google AdSense Inline Ad Strip across Images & Videos */}
-                  {showInlineAd && (
-                    <div className="overflow-hidden rounded-xl border border-[#F5D4BC] bg-white shadow-2xs">
-                      <AdSenseSlot
-                        slotId={ADSENSE_SLOTS.infeed}
-                        refreshKey={`infeed_${activeTab}_${chunkIdx}_${adSeed}`}
-                        format="horizontal"
-                        minHeightClass="min-h-[52px]"
-                        fallback={
-                          <a
-                            href={inlineAd.url}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="flex min-h-[52px] items-center justify-between gap-3 px-3 sm:px-4 py-1.5 hover:bg-[#FFF9F4] transition-colors"
+                          <h2 className="mt-4 text-lg font-bold text-[#1C1410]">
+                            Allow WhatsApp Folder Access
+                          </h2>
+
+                          <p className="mt-2 text-xs sm:text-sm leading-relaxed text-[#6B5446]">
+                            Grant one-time folder permission so your viewed WhatsApp photos, videos, and stickers load automatically.
+                          </p>
+
+                          <div className="mt-4 flex items-start gap-2.5 rounded-2xl bg-[#FFF7ED] border border-[#F5D4BC] px-3.5 py-3 text-left">
+                            <Lock className="h-4 w-4 shrink-0 text-[#EA580C] mt-0.5" />
+                            <p className="text-[11.5px] leading-relaxed text-[#5C4A3F] font-medium">
+                              <strong className="text-[#1C1410]">100% Private &amp; Safe:</strong> This access is used only to view and save WhatsApp statuses on your device. None of your personal data is ever collected or shared anywhere.
+                            </p>
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={handleRequestFolderPermission}
+                            className="mt-5 inline-flex w-full items-center justify-center gap-2 min-h-[46px] rounded-xl bg-gradient-to-r from-[#EA580C] to-[#F97316] px-5 text-sm font-bold text-white shadow-sm hover:brightness-105 active:scale-[0.99] transition-all cursor-pointer"
                           >
-                            <div className="flex items-center gap-2.5 min-w-0">
-                              <img
-                                src="/assets/aistudio/Vidsaver_logo_c04caae7.JPG"
-                                alt="VidSaver"
-                                referrerPolicy="no-referrer"
-                                className="h-7 w-auto shrink-0 object-contain"
-                              />
-                              <div className="min-w-0">
-                                <div className="flex items-center gap-1.5 text-xs font-bold text-[#1C1410] truncate">
-                                  <span className="truncate">{inlineAd.headline}</span>
-                                  <span className="text-[10px] font-semibold text-[#C2410C] shrink-0">
-                                    · Ad
-                                  </span>
-                                </div>
-                                <p className="text-[11px] text-[#6B5446] truncate">
-                                  {inlineAd.subtitle}
-                                </p>
-                              </div>
-                            </div>
+                            <ShieldCheck className="h-4 w-4 shrink-0" />
+                            <span>Allow Folder Permission</span>
+                          </button>
+                        </div>
+                      )
+                    ) : (
+                      <div className="space-y-2">
+                        {tabChunks.map((chunk, chunkIdx) => {
+                          const showInlineAd =
+                            chunk.items.length >= 2 || chunkIdx < tabChunks.length - 1;
+                          const inlineAd = getAdCreative(adSeed + chunkIdx + 1);
 
-                            <span className="inline-flex items-center gap-1 min-h-[30px] px-3 rounded-lg bg-[#EA580C] text-white text-xs font-bold whitespace-nowrap shrink-0">
-                              <span>{inlineAd.cta}</span>
-                              <ExternalLink className="h-3 w-3" />
-                            </span>
-                          </a>
-                        }
-                      />
-                    </div>
-                  )}
-                </React.Fragment>
+                          return (
+                            <React.Fragment key={`${tabKey}_chunk_${chunkIdx}`}>
+                              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-1.5 sm:gap-2">
+                                {chunk.items.map((item, offset) => (
+                                  <StatusCard
+                                    key={item.id}
+                                    item={item}
+                                    isSaved={savedIdSet.has(item.id)}
+                                    onOpen={() => {
+                                      setActiveTab(tabKey);
+                                      rotateScreenAds();
+                                      setViewerIndex(chunk.startIndex + offset);
+                                    }}
+                                  />
+                                ))}
+                              </div>
+
+                              {/* Full-width Google AdSense Inline Ad Strip */}
+                              {showInlineAd && (
+                                <div className="overflow-hidden rounded-xl border border-[#F5D4BC] bg-white shadow-2xs">
+                                  <AdSenseSlot
+                                    slotId={ADSENSE_SLOTS.infeed}
+                                    refreshKey={`infeed_${tabKey}_${chunkIdx}_${adSeed}`}
+                                    format="horizontal"
+                                    minHeightClass="min-h-[52px]"
+                                    fallback={
+                                      <a
+                                        href={inlineAd.url}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="flex min-h-[52px] items-center justify-between gap-3 px-3 sm:px-4 py-1.5 hover:bg-[#FFF9F4] transition-colors"
+                                      >
+                                        <div className="flex items-center gap-2.5 min-w-0">
+                                          <img
+                                            src="/assets/aistudio/Vidsaver_logo_c04caae7.JPG"
+                                            alt="VidSaver"
+                                            referrerPolicy="no-referrer"
+                                            className="h-7 w-auto shrink-0 object-contain"
+                                          />
+                                          <div className="min-w-0">
+                                            <div className="flex items-center gap-1.5 text-xs font-bold text-[#1C1410] truncate">
+                                              <span className="truncate">{inlineAd.headline}</span>
+                                              <span className="text-[10px] font-semibold text-[#C2410C] shrink-0">
+                                                · Ad
+                                              </span>
+                                            </div>
+                                            <p className="text-[11px] text-[#6B5446] truncate">
+                                              {inlineAd.subtitle}
+                                            </p>
+                                          </div>
+                                        </div>
+
+                                        <span className="inline-flex items-center gap-1 min-h-[30px] px-3 rounded-lg bg-[#EA580C] text-white text-xs font-bold whitespace-nowrap shrink-0">
+                                          <span>{inlineAd.cta}</span>
+                                          <ExternalLink className="h-3 w-3" />
+                                        </span>
+                                      </a>
+                                    }
+                                  />
+                                </div>
+                              )}
+                            </React.Fragment>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                </main>
               );
             })}
           </div>
-        )}
-        </main>
+        </div>
       </div>
 
       {/* Fixed Bottom Banner Ad Strip — refreshes automatically on every screen change */}
@@ -1174,7 +1300,7 @@ export default function App() {
         </div>
       )}
 
-      {/* One-Time WhatsApp Folder Permission Prompt on First Launch */}
+      {/* One-Time WhatsApp Folder Permission Prompt on First Launch (with clear Privacy Notice) */}
       {!showSplash && showPermissionPrompt && !hasPermission && viewedStatuses.length === 0 && (
         <div
           className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-xs p-4"
@@ -1183,7 +1309,7 @@ export default function App() {
           aria-labelledby="wa-folder-permission-title"
         >
           <div className="w-full max-w-sm overflow-hidden rounded-3xl bg-white text-[#1C1410] shadow-2xl border border-[#F5DFCE]">
-            <div className="bg-gradient-to-r from-[#D9480F] via-[#EA580C] to-[#F97316] px-5 py-5 text-white text-center">
+            <div className="bg-[#EA580C] px-5 py-5 text-white text-center">
               <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-white/20">
                 <ShieldCheck className="h-6 w-6 text-white" />
               </div>
@@ -1191,11 +1317,18 @@ export default function App() {
                 Allow WhatsApp Folder Access
               </h2>
               <p className="mt-1 text-xs text-white/90">
-                Required once to automatically show viewed WhatsApp statuses
+                One-time setup to load &amp; save your WhatsApp statuses
               </p>
             </div>
 
             <div className="p-5">
+              <div className="mb-4 flex items-start gap-2.5 rounded-2xl bg-[#FFF7ED] border border-[#F5D4BC] px-3.5 py-3 text-left">
+                <Lock className="h-4 w-4 shrink-0 text-[#EA580C] mt-0.5" />
+                <p className="text-xs leading-relaxed text-[#5C4A3F] font-medium">
+                  <strong className="text-[#1C1410]">100% Private &amp; Safe:</strong> This permission is used only to save WhatsApp statuses on your phone. None of your personal data is ever collected or shared anywhere.
+                </p>
+              </div>
+
               <div className="flex items-center gap-2.5">
                 <button
                   type="button"
@@ -1212,6 +1345,100 @@ export default function App() {
                   Allow
                 </button>
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Share App Options Sheet (fallback on desktop/browsers without native share sheet) */}
+      {showShareAppModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-xs p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="share-app-sheet-title"
+          onClick={() => setShowShareAppModal(false)}
+        >
+          <div
+            className="w-full max-w-sm overflow-hidden rounded-3xl bg-white text-[#1C1410] shadow-2xl border border-[#F5DFCE]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between bg-[#EA580C] px-5 py-4 text-white">
+              <div className="flex items-center gap-2.5">
+                <Share2 className="h-5 w-5" />
+                <h2 id="share-app-sheet-title" className="text-base font-bold">
+                  Share Status Saver
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowShareAppModal(false)}
+                aria-label="Close share options"
+                className="flex h-8 w-8 items-center justify-center rounded-full bg-white/15 hover:bg-white/25 transition-colors cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="p-4 grid grid-cols-2 gap-2.5">
+              <a
+                href={`https://wa.me/?text=${encodeURIComponent(appShareMessage)}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={() => setShowShareAppModal(false)}
+                className="flex items-center gap-2.5 rounded-2xl border border-[#DCFCE7] bg-[#F0FDF4] px-3.5 py-3 text-sm font-bold text-[#15803D] hover:bg-[#DCFCE7] transition-colors"
+              >
+                <MessageCircle className="h-5 w-5 shrink-0" />
+                <span>WhatsApp</span>
+              </a>
+
+              <a
+                href={`https://t.me/share/url?url=${encodeURIComponent(appShareUrl)}&text=${encodeURIComponent('Save WhatsApp Status Images, Videos & Stickers straight to Gallery!')}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={() => setShowShareAppModal(false)}
+                className="flex items-center gap-2.5 rounded-2xl border border-[#DBEAFE] bg-[#EFF6FF] px-3.5 py-3 text-sm font-bold text-[#1D4ED8] hover:bg-[#DBEAFE] transition-colors"
+              >
+                <Send className="h-5 w-5 shrink-0" />
+                <span>Telegram</span>
+              </a>
+
+              <a
+                href={`https://www.facebook.com/sharer/sharer.php?u=${encodeURIComponent(appShareUrl)}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={() => setShowShareAppModal(false)}
+                className="flex items-center gap-2.5 rounded-2xl border border-[#E0E7FF] bg-[#EEF2FF] px-3.5 py-3 text-sm font-bold text-[#3730A3] hover:bg-[#E0E7FF] transition-colors"
+              >
+                <ExternalLink className="h-5 w-5 shrink-0" />
+                <span>Facebook</span>
+              </a>
+
+              <a
+                href={`mailto:?subject=${encodeURIComponent('Status Saver App')}&body=${encodeURIComponent(appShareMessage)}`}
+                onClick={() => setShowShareAppModal(false)}
+                className="flex items-center gap-2.5 rounded-2xl border border-[#F5D4BC] bg-[#FFF7ED] px-3.5 py-3 text-sm font-bold text-[#C2410C] hover:bg-[#FFEDD5] transition-colors"
+              >
+                <Mail className="h-5 w-5 shrink-0" />
+                <span>Email</span>
+              </a>
+
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    await navigator.clipboard.writeText(appShareUrl);
+                    showToast('App link copied!');
+                  } catch {
+                    showToast('Share: status-saver-bxgq.vercel.app');
+                  }
+                  setShowShareAppModal(false);
+                }}
+                className="col-span-2 flex items-center justify-center gap-2 rounded-2xl bg-[#EA580C] px-4 py-3 text-sm font-bold text-white hover:bg-[#C2410C] transition-colors cursor-pointer"
+              >
+                <Copy className="h-4 w-4" />
+                <span>Copy App Link</span>
+              </button>
             </div>
           </div>
         </div>
