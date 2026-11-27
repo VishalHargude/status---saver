@@ -7,7 +7,7 @@ import {
   Pause,
   Play,
   Plus,
-  Repeat2,
+  Send,
   Share2,
   X,
   ZoomIn,
@@ -36,9 +36,10 @@ interface StatusViewerModalProps {
 }
 
 const SWIPES_PER_FULL_AD = 5;
-const SLIDE_GAP_PX = 16;
-const SWIPE_ANIM_MS = 260;
+const SLIDE_GAP_PX = 12;
+const SWIPE_ANIM_MS = 240;
 const MIN_ZOOM = 1;
+const FULL_DOUBLE_TAP_ZOOM = 2.8;
 const MAX_ZOOM = 4;
 const SWIPE_HINT_KEY = 'status_saver_swipe_hint_seen_v1';
 
@@ -107,9 +108,10 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
     time: number;
     axis: 'none' | 'x' | 'y';
   } | null>(null);
-  const lastTapTimeRef = useRef<number>(0);
+  const lastTapRef = useRef<{ time: number; x: number; y: number }>({ time: 0, x: 0, y: 0 });
+  const lastTouchZoomAtRef = useRef<number>(0);
 
-  // Hide phone top system status bar icons while viewing image/video, restore cleanly on close
+  // Hide phone top system status bar icons while viewing image/video (branding position stays fixed!)
   useEffect(() => {
     window.AndroidStatusBridge?.setFullscreenMode?.(true);
     return () => {
@@ -126,7 +128,7 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
       vid.pause();
     } else if (vid.paused) {
       vid.play().catch(() => {
-        // Ignore autoplay restriction if user paused
+        // Ignore autoplay restriction if user paused manually
       });
     }
   }, [isFullPageAdOpen]);
@@ -156,7 +158,7 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
     setPan({ x: 0, y: 0 });
   }, []);
 
-  // Smoothly animate the 3-slide carousel track to prev/next, then swap activeIndex with zero flicker
+  // Smoothly animate the 3-slide carousel track to prev/next, then swap activeIndex with zero jump
   const animateToSlide = useCallback(
     (direction: 'next' | 'prev') => {
       if (isAnimatingRef.current || isFullPageAdOpen) return;
@@ -256,17 +258,34 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
     });
   };
 
-  const handleToggleDoubleTapZoom = () => {
+  // Double-tap full zoom-in (focused toward tap point) <-> second double-tap full zoom-out to 1x
+  const toggleDoubleTapZoomAt = (clientX?: number, clientY?: number) => {
     if (!canZoom || isFullPageAdOpen) return;
+    setIsDragging(false);
+    setDragX(0);
     if (zoom > 1.05) {
       resetZoom();
+      return;
+    }
+    const targetZoom = FULL_DOUBLE_TAP_ZOOM;
+    const rect = stageRef.current?.getBoundingClientRect();
+    if (rect && clientX !== undefined && clientY !== undefined) {
+      const offsetX = (rect.left + rect.width / 2 - clientX) * (targetZoom - 1);
+      const offsetY = (rect.top + rect.height / 2 - clientY) * (targetZoom - 1);
+      setZoom(targetZoom);
+      setPan(clampPan(offsetX, offsetY, targetZoom));
     } else {
-      setZoom(2.2);
+      setZoom(targetZoom);
       setPan({ x: 0, y: 0 });
     }
   };
 
-  // Apply gentle rubber-band damping at first/last edges
+  const handleDesktopDoubleClick = (e: React.MouseEvent) => {
+    // Prevent mobile synthetic dblclick from immediately undoing touch double-tap zoom
+    if (Date.now() - lastTouchZoomAtRef.current < 550) return;
+    toggleDoubleTapZoomAt(e.clientX, e.clientY);
+  };
+
   const computeDampedDrag = (rawDx: number): number => {
     if (rawDx > 0 && !prevItem) return rawDx * 0.25;
     if (rawDx < 0 && !nextItem) return rawDx * 0.25;
@@ -276,11 +295,11 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
   const finishHorizontalGesture = (finalDx: number, elapsedMs: number) => {
     const stageW = stageRef.current?.clientWidth || window.innerWidth;
     const velocity = Math.abs(finalDx) / Math.max(1, elapsedMs);
-    const threshold = Math.min(84, stageW * 0.2);
+    const threshold = Math.min(80, stageW * 0.19);
 
-    if ((finalDx <= -threshold || (finalDx <= -28 && velocity > 0.35)) && nextItem) {
+    if ((finalDx <= -threshold || (finalDx <= -26 && velocity > 0.34)) && nextItem) {
       animateToSlide('next');
-    } else if ((finalDx >= threshold || (finalDx >= 28 && velocity > 0.35)) && prevItem) {
+    } else if ((finalDx >= threshold || (finalDx >= 26 && velocity > 0.34)) && prevItem) {
       animateToSlide('prev');
     } else {
       setTrackTransition(true);
@@ -303,12 +322,17 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
     if (e.touches.length === 1) {
       const t = e.touches[0];
       const now = Date.now();
-      if (canZoom && now - lastTapTimeRef.current < 280) {
-        lastTapTimeRef.current = 0;
-        handleToggleDoubleTapZoom();
+      const dt = now - lastTapRef.current.time;
+      const dist = Math.hypot(t.clientX - lastTapRef.current.x, t.clientY - lastTapRef.current.y);
+
+      if (canZoom && dt > 30 && dt < 320 && dist < 44) {
+        lastTapRef.current = { time: 0, x: 0, y: 0 };
+        lastTouchZoomAtRef.current = now;
+        dragStartRef.current = null;
+        toggleDoubleTapZoomAt(t.clientX, t.clientY);
         return;
       }
-      lastTapTimeRef.current = now;
+      lastTapRef.current = { time: now, x: t.clientX, y: t.clientY };
 
       setTrackTransition(false);
       setIsDragging(true);
@@ -415,11 +439,12 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
 
   const handleWheelZoom = (e: React.WheelEvent) => {
     if (!canZoom || isFullPageAdOpen) return;
-    const step = e.deltaY < 0 ? 0.3 : -0.3;
+    const step = e.deltaY < 0 ? 0.35 : -0.35;
     handleZoomStep(step);
   };
 
-  // Renders either an off-center preview slide (lightweight poster) or the active interactive center slide
+  // Every slide (center AND prev/next) uses identical full-bleed `h-full w-full object-contain`
+  // so incoming videos & photos ALWAYS match exact full-screen size with ZERO shrink/jump!
   const renderSlide = (slide: StatusItem, isCenter: boolean) => {
     const slideIsSticker = slide.kind === 'sticker';
     const slideIsVideo = slide.kind === 'video';
@@ -427,7 +452,7 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
     if (slideIsSticker) {
       return (
         <div
-          onDoubleClick={isCenter ? handleToggleDoubleTapZoom : undefined}
+          onDoubleClick={isCenter ? handleDesktopDoubleClick : undefined}
           className={`relative flex h-full w-full items-center justify-center bg-[#FFF8F1] overflow-hidden ${
             isCenter && zoom > 1.01 ? 'cursor-grab active:cursor-grabbing' : 'cursor-zoom-in'
           }`}
@@ -442,7 +467,7 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
               isCenter
                 ? {
                     transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoom})`,
-                    transition: isDragging ? 'none' : 'transform 180ms ease-out',
+                    transition: isDragging ? 'none' : 'transform 260ms cubic-bezier(0.22, 1, 0.36, 1)',
                   }
                 : undefined
             }
@@ -455,27 +480,27 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
     if (slide.isRealVideo) {
       if (!isCenter) {
         return (
-          <div className="relative flex h-full w-full items-center justify-center bg-black p-2 sm:p-4">
+          <div className="relative flex h-full w-full items-center justify-center bg-black overflow-hidden">
             {slide.thumbUrl ? (
               <img
                 src={slide.thumbUrl}
                 alt=""
                 draggable={false}
                 decoding="async"
-                className="max-h-full max-w-full rounded-lg object-contain"
+                className="h-full w-full object-contain"
               />
             ) : (
-              <div className="h-full w-full bg-[#140D09]" />
+              <div className="h-full w-full bg-black" />
             )}
-            <span className="pointer-events-none absolute flex h-12 w-12 items-center justify-center rounded-full bg-black/55 text-white border border-white/40">
-              <Play className="h-5 w-5 fill-current translate-x-0.5" />
+            <span className="pointer-events-none absolute flex h-14 w-14 items-center justify-center rounded-full bg-black/55 text-white border border-white/40">
+              <Play className="h-6 w-6 fill-current translate-x-0.5" />
             </span>
           </div>
         );
       }
 
       return (
-        <div className="flex h-full w-full items-center justify-center bg-black p-2 sm:p-4">
+        <div className="flex h-full w-full items-center justify-center bg-black overflow-hidden">
           <video
             ref={videoRef}
             key={slide.id}
@@ -485,7 +510,7 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
             autoPlay={!isFullPageAdOpen}
             playsInline
             preload="auto"
-            className="max-h-full max-w-full rounded-lg bg-black object-contain"
+            className="h-full w-full bg-black object-contain"
           />
         </div>
       );
@@ -493,8 +518,8 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
 
     return (
       <div
-        onDoubleClick={isCenter && !slideIsVideo ? handleToggleDoubleTapZoom : undefined}
-        className={`relative flex h-full w-full items-center justify-center overflow-hidden bg-black p-2 sm:p-4 ${
+        onDoubleClick={isCenter && !slideIsVideo ? handleDesktopDoubleClick : undefined}
+        className={`relative flex h-full w-full items-center justify-center overflow-hidden bg-black ${
           isCenter && !slideIsVideo
             ? zoom > 1.01
               ? 'cursor-grab active:cursor-grabbing'
@@ -512,16 +537,16 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
             isCenter && !slideIsVideo
               ? {
                   transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoom})`,
-                  transition: isDragging ? 'none' : 'transform 160ms ease-out',
+                  transition: isDragging ? 'none' : 'transform 260ms cubic-bezier(0.22, 1, 0.36, 1)',
                 }
               : undefined
           }
-          className="max-h-full max-w-full object-contain origin-center will-change-transform"
+          className="h-full w-full object-contain origin-center will-change-transform"
         />
 
         {isCenter && slideIsVideo && !isFullPageAdOpen && (
           <div
-            className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/85 via-black/45 to-transparent px-4 pt-10 pb-4 pr-20"
+            className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/85 via-black/45 to-transparent px-4 pt-10 pb-4 pr-24"
             onMouseDown={(e) => e.stopPropagation()}
             onTouchStart={(e) => e.stopPropagation()}
           >
@@ -530,7 +555,7 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
                 type="button"
                 onClick={() => setIsPlaying((p) => !p)}
                 aria-label={isPlaying ? 'Pause video' : 'Play video'}
-                className="flex h-9 w-9 items-center justify-center rounded-full bg-[#EA580C] text-white hover:bg-[#F97316] transition-colors cursor-pointer shrink-0"
+                className="flex h-10 w-10 items-center justify-center rounded-full bg-[#EA580C] text-white hover:bg-[#F97316] transition-colors cursor-pointer shrink-0"
               >
                 {isPlaying ? (
                   <Pause className="h-4 w-4 fill-current" />
@@ -559,32 +584,32 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex flex-col bg-[#140D09] text-white select-none"
+      className="fixed inset-0 z-50 flex flex-col bg-black text-white select-none"
       role="dialog"
       aria-modal="true"
       aria-label="Status Preview"
     >
-      {/* Permanent Bhagwa Saffron App Name Header Bar — Always Visible on Top */}
-      <div className="flex h-13 items-center justify-between gap-3 bg-gradient-to-r from-[#D9480F] via-[#EA580C] to-[#F97316] px-3 sm:px-5 shrink-0 shadow-sm">
-        <div className="inline-flex min-w-0 items-center gap-2.5">
+      {/* Fixed, Prominent Bhagwa Branding Header — Pixel-Identical Height & Position to Home Header */}
+      <div className="flex h-[68px] items-center justify-between gap-3 bg-gradient-to-r from-[#D9480F] via-[#EA580C] to-[#F97316] px-3.5 sm:px-5 shrink-0 shadow-sm pt-[env(safe-area-inset-top)]">
+        <div className="inline-flex min-w-0 items-center gap-3">
           <AppLogo size="sm" variant="on-saffron" />
           <span className="flex min-w-0 flex-col leading-none">
-            <span className="truncate text-[15px] sm:text-[17px] font-bold tracking-wide text-white leading-tight">
+            <span className="truncate text-[20px] sm:text-[22px] font-extrabold tracking-wide text-white leading-tight">
               Status Saver
             </span>
-            <span className="text-[10px] font-normal text-white/85 leading-none mt-1 truncate">
+            <span className="text-[11px] sm:text-[12px] font-medium text-white/90 leading-none mt-1 truncate">
               Powered by VidSaver.in
             </span>
           </span>
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
-          <span className="text-[11px] font-bold text-white/90 tabular-nums mr-1">
+          <span className="text-xs font-bold text-white/95 tabular-nums mr-1">
             {activeIndex + 1}/{items.length}
           </span>
 
           {canZoom && !isFullPageAdOpen && (
-            <div className="flex items-center gap-1 mr-0.5">
+            <div className="hidden sm:flex items-center gap-1 mr-0.5">
               <button
                 type="button"
                 onClick={() => handleZoomStep(-0.5)}
@@ -610,148 +635,195 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
             type="button"
             onClick={onClose}
             aria-label="Close preview"
-            className="flex h-9 w-9 items-center justify-center rounded-full bg-white/20 text-white hover:bg-white/30 transition-colors cursor-pointer"
+            className="flex h-10 w-10 items-center justify-center rounded-full bg-white/20 text-white hover:bg-white/30 active:scale-95 transition-all cursor-pointer"
           >
             <X className="h-5 w-5" />
           </button>
         </div>
       </div>
 
-      {/* Smooth 3-Slide Horizontal Swipe Stage */}
-      <div
-        ref={stageRef}
-        className="relative flex flex-1 min-h-0 w-full items-center justify-center overflow-hidden bg-black touch-none"
-        onTouchStart={handleTouchStart}
-        onTouchMove={handleTouchMove}
-        onTouchEnd={handleTouchEnd}
-        onTouchCancel={handleTouchEnd}
-        onMouseDown={handleMouseDown}
-        onMouseMove={handleMouseMove}
-        onMouseUp={handleMouseUpOrLeave}
-        onMouseLeave={handleMouseUpOrLeave}
-        onWheel={handleWheelZoom}
-      >
-        {/* Sliding 3-panel carousel track */}
+      {/* Smooth 3-Slide Horizontal Swipe Stage (touch gestures isolated cleanly from FAB overlay!) */}
+      <div className="relative flex-1 min-h-0 w-full overflow-hidden bg-black">
         <div
-          className={`relative h-full w-full will-change-transform ${
-            showSwipeHint && !isDragging && !trackTransition && zoom === 1
-              ? 'animate-swipe-nudge'
-              : ''
-          }`}
-          style={{
-            transform:
-              zoom > 1.01
-                ? 'translate3d(0, 0, 0)'
-                : `translate3d(${dragX}px, 0, 0)`,
-            transition: trackTransition
-              ? `transform ${SWIPE_ANIM_MS}ms cubic-bezier(0.22, 1, 0.36, 1)`
-              : 'none',
-          }}
+          ref={stageRef}
+          className="relative flex h-full w-full items-center justify-center overflow-hidden bg-black touch-none"
+          onTouchStart={handleTouchStart}
+          onTouchMove={handleTouchMove}
+          onTouchEnd={handleTouchEnd}
+          onTouchCancel={handleTouchEnd}
+          onMouseDown={handleMouseDown}
+          onMouseMove={handleMouseMove}
+          onMouseUp={handleMouseUpOrLeave}
+          onMouseLeave={handleMouseUpOrLeave}
+          onWheel={handleWheelZoom}
         >
-          {/* Previous Slide (smoothly glides in when swiping right) */}
-          {prevItem && (
-            <div
-              key={`prev_${prevItem.id}`}
-              className="absolute inset-0 h-full w-full"
-              style={{ transform: `translate3d(calc(-100% - ${SLIDE_GAP_PX}px), 0, 0)` }}
-            >
-              {renderSlide(prevItem, false)}
-            </div>
-          )}
-
-          {/* Active Center Slide */}
+          {/* Sliding 3-panel carousel track */}
           <div
-            key={`curr_${item.id}`}
-            className="absolute inset-0 h-full w-full"
-            style={{ transform: 'translate3d(0, 0, 0)' }}
+            className={`relative h-full w-full will-change-transform ${
+              showSwipeHint && !isDragging && !trackTransition && zoom === 1
+                ? 'animate-swipe-nudge'
+                : ''
+            }`}
+            style={{
+              transform:
+                zoom > 1.01
+                  ? 'translate3d(0, 0, 0)'
+                  : `translate3d(${dragX}px, 0, 0)`,
+              transition: trackTransition
+                ? `transform ${SWIPE_ANIM_MS}ms cubic-bezier(0.22, 1, 0.36, 1)`
+                : 'none',
+            }}
           >
-            {renderSlide(item, true)}
+            {prevItem && (
+              <div
+                key={`prev_${prevItem.id}`}
+                className="absolute inset-0 h-full w-full"
+                style={{ transform: `translate3d(calc(-100% - ${SLIDE_GAP_PX}px), 0, 0)` }}
+              >
+                {renderSlide(prevItem, false)}
+              </div>
+            )}
+
+            <div
+              key={`curr_${item.id}`}
+              className="absolute inset-0 h-full w-full"
+              style={{ transform: 'translate3d(0, 0, 0)' }}
+            >
+              {renderSlide(item, true)}
+            </div>
+
+            {nextItem && (
+              <div
+                key={`next_${nextItem.id}`}
+                className="absolute inset-0 h-full w-full"
+                style={{ transform: `translate3d(calc(100% + ${SLIDE_GAP_PX}px), 0, 0)` }}
+              >
+                {renderSlide(nextItem, false)}
+              </div>
+            )}
           </div>
 
-          {/* Next Slide (smoothly glides in when swiping left) */}
-          {nextItem && (
-            <div
-              key={`next_${nextItem.id}`}
-              className="absolute inset-0 h-full w-full"
-              style={{ transform: `translate3d(calc(100% + ${SLIDE_GAP_PX}px), 0, 0)` }}
-            >
-              {renderSlide(nextItem, false)}
+          {/* One-time Swipe Discovery Hint */}
+          {showSwipeHint && !isFullPageAdOpen && items.length > 1 && (
+            <div className="pointer-events-none absolute bottom-5 left-1/2 -translate-x-1/2 z-20 flex items-center gap-2 rounded-full bg-black/75 px-4 py-2 text-xs font-semibold text-white border border-white/15">
+              <MoveHorizontal className="h-4 w-4 text-[#FF8A1F]" />
+              <span>Swipe left or right</span>
             </div>
           )}
         </div>
 
-        {/* One-time Swipe Discovery Hint */}
-        {showSwipeHint && !isFullPageAdOpen && items.length > 1 && (
-          <div className="pointer-events-none absolute bottom-5 left-1/2 -translate-x-1/2 z-20 flex items-center gap-2 rounded-full bg-black/70 px-4 py-2 text-xs font-semibold text-white border border-white/15">
-            <MoveHorizontal className="h-4 w-4 text-[#FF8A1F]" />
-            <span>Swipe left or right</span>
-          </div>
-        )}
-
-        {/* Spherical 3D (+) Button — Save / Share / Reshare */}
+        {/* Animated (+) Action FAB Overlay — Sibling OUTSIDE stageRef so every tap works 100% reliably */}
         {!isFullPageAdOpen && (
-          <div
-            className="absolute bottom-4 right-4 sm:right-7 z-30 flex flex-col items-end gap-2.5"
-            onMouseDown={(e) => e.stopPropagation()}
-            onTouchStart={(e) => e.stopPropagation()}
-          >
-            {menuOpen && (
-              <div className="flex flex-col items-end gap-2">
-                <button
-                  type="button"
-                  disabled={isSaving}
-                  onClick={() => onSave(item)}
-                  className="inline-flex items-center gap-2.5 min-h-[40px] pl-3.5 pr-2 rounded-full bg-white text-[#1C1410] border border-[#FED7AA] hover:bg-[#FFF7ED] active:scale-[0.98] transition-all cursor-pointer whitespace-nowrap"
-                >
-                  <span className="text-xs sm:text-sm font-bold text-[#C2410C]">
-                    {isSaved ? 'Saved' : 'Save'}
-                  </span>
-                  <span className="flex h-7 w-7 items-center justify-center rounded-full bg-[radial-gradient(circle_at_35%_28%,#FFB066_0%,#F26314_56%,#B83B08_100%)] text-white shadow-[inset_0_1.5px_2px_rgba(255,255,255,0.45),inset_0_-1.5px_3px_rgba(124,45,18,0.45)]">
-                    {isSaved ? (
-                      <Check className="h-3.5 w-3.5 stroke-[2.5]" />
-                    ) : (
-                      <Download className="h-3.5 w-3.5" />
-                    )}
-                  </span>
-                </button>
+          <div className="pointer-events-none absolute bottom-5 right-4 sm:right-7 z-40 flex flex-col items-end gap-3">
+            {/* Staggered Spring In/Out Action Stack */}
+            <div className="flex flex-col items-end gap-2.5">
+              {/* Save Button — emerges smoothly out of (+) and retracts smoothly back inside */}
+              <button
+                type="button"
+                disabled={isSaving}
+                tabIndex={menuOpen ? 0 : -1}
+                onClick={() => {
+                  setMenuOpen(false);
+                  onSave(item);
+                }}
+                style={{
+                  transform: menuOpen
+                    ? 'translate3d(0, 0, 0) scale(1)'
+                    : 'translate3d(0, 152px, 0) scale(0.35)',
+                  opacity: menuOpen ? 1 : 0,
+                  transitionTimingFunction: menuOpen
+                    ? 'cubic-bezier(0.34, 1.56, 0.64, 1)'
+                    : 'cubic-bezier(0.4, 0, 0.2, 1)',
+                  transitionDelay: menuOpen ? '70ms' : '0ms',
+                }}
+                className={`${
+                  menuOpen ? 'pointer-events-auto' : 'pointer-events-none'
+                } inline-flex items-center gap-3 min-h-[46px] pl-4 pr-2.5 rounded-full bg-white text-[#1C1410] border border-[#FED7AA] shadow-lg hover:bg-[#FFF7ED] active:scale-95 transition-[transform,opacity] duration-300 cursor-pointer whitespace-nowrap will-change-transform`}
+              >
+                <span className="text-sm font-bold text-[#C2410C]">
+                  {isSaved ? 'Saved' : 'Save'}
+                </span>
+                <span className="flex h-9 w-9 items-center justify-center rounded-full bg-[radial-gradient(circle_at_35%_28%,#FFB066_0%,#F26314_56%,#B83B08_100%)] text-white shadow-[inset_0_1.5px_2px_rgba(255,255,255,0.45),inset_0_-1.5px_3px_rgba(124,45,18,0.45)]">
+                  {isSaved ? (
+                    <Check className="h-4 w-4 stroke-[2.8]" />
+                  ) : (
+                    <Download className="h-4 w-4" />
+                  )}
+                </span>
+              </button>
 
-                <button
-                  type="button"
-                  onClick={() => onShare(item)}
-                  className="inline-flex items-center gap-2.5 min-h-[40px] pl-3.5 pr-2 rounded-full bg-white text-[#1C1410] border border-[#FED7AA] hover:bg-[#FFF7ED] active:scale-[0.98] transition-all cursor-pointer whitespace-nowrap"
-                >
-                  <span className="text-xs sm:text-sm font-bold text-[#1C1410]">
-                    Share
-                  </span>
-                  <span className="flex h-7 w-7 items-center justify-center rounded-full bg-[radial-gradient(circle_at_35%_28%,#FFB066_0%,#F26314_56%,#B83B08_100%)] text-white shadow-[inset_0_1.5px_2px_rgba(255,255,255,0.45),inset_0_-1.5px_3px_rgba(124,45,18,0.45)]">
-                    <Share2 className="h-3.5 w-3.5" />
-                  </span>
-                </button>
+              {/* Share Button */}
+              <button
+                type="button"
+                tabIndex={menuOpen ? 0 : -1}
+                onClick={() => {
+                  setMenuOpen(false);
+                  onShare(item);
+                }}
+                style={{
+                  transform: menuOpen
+                    ? 'translate3d(0, 0, 0) scale(1)'
+                    : 'translate3d(0, 100px, 0) scale(0.35)',
+                  opacity: menuOpen ? 1 : 0,
+                  transitionTimingFunction: menuOpen
+                    ? 'cubic-bezier(0.34, 1.56, 0.64, 1)'
+                    : 'cubic-bezier(0.4, 0, 0.2, 1)',
+                  transitionDelay: menuOpen ? '35ms' : '35ms',
+                }}
+                className={`${
+                  menuOpen ? 'pointer-events-auto' : 'pointer-events-none'
+                } inline-flex items-center gap-3 min-h-[46px] pl-4 pr-2.5 rounded-full bg-white text-[#1C1410] border border-[#FED7AA] shadow-lg hover:bg-[#FFF7ED] active:scale-95 transition-[transform,opacity] duration-300 cursor-pointer whitespace-nowrap will-change-transform`}
+              >
+                <span className="text-sm font-bold text-[#1C1410]">
+                  Share
+                </span>
+                <span className="flex h-9 w-9 items-center justify-center rounded-full bg-[radial-gradient(circle_at_35%_28%,#FFB066_0%,#F26314_56%,#B83B08_100%)] text-white shadow-[inset_0_1.5px_2px_rgba(255,255,255,0.45),inset_0_-1.5px_3px_rgba(124,45,18,0.45)]">
+                  <Share2 className="h-4 w-4" />
+                </span>
+              </button>
 
-                <button
-                  type="button"
-                  onClick={() => onReshare(item)}
-                  className="inline-flex items-center gap-2.5 min-h-[40px] pl-3.5 pr-2 rounded-full bg-white text-[#1C1410] border border-[#FED7AA] hover:bg-[#FFF7ED] active:scale-[0.98] transition-all cursor-pointer whitespace-nowrap"
-                >
-                  <span className="text-xs sm:text-sm font-bold text-[#1C1410]">
-                    Reshare / My Status
-                  </span>
-                  <span className="flex h-7 w-7 items-center justify-center rounded-full bg-[radial-gradient(circle_at_35%_28%,#FFB066_0%,#EA580C_56%,#9A3412_100%)] text-white shadow-[inset_0_1.5px_2px_rgba(255,255,255,0.45),inset_0_-1.5px_3px_rgba(124,45,18,0.45)]">
-                    <Repeat2 className="h-3.5 w-3.5" />
-                  </span>
-                </button>
-              </div>
-            )}
+              {/* Repost / My Status Button with new crisp Send icon */}
+              <button
+                type="button"
+                tabIndex={menuOpen ? 0 : -1}
+                onClick={() => {
+                  setMenuOpen(false);
+                  onReshare(item);
+                }}
+                style={{
+                  transform: menuOpen
+                    ? 'translate3d(0, 0, 0) scale(1)'
+                    : 'translate3d(0, 48px, 0) scale(0.35)',
+                  opacity: menuOpen ? 1 : 0,
+                  transitionTimingFunction: menuOpen
+                    ? 'cubic-bezier(0.34, 1.56, 0.64, 1)'
+                    : 'cubic-bezier(0.4, 0, 0.2, 1)',
+                  transitionDelay: menuOpen ? '0ms' : '70ms',
+                }}
+                className={`${
+                  menuOpen ? 'pointer-events-auto' : 'pointer-events-none'
+                } inline-flex items-center gap-3 min-h-[46px] pl-4 pr-2.5 rounded-full bg-white text-[#1C1410] border border-[#FED7AA] shadow-lg hover:bg-[#FFF7ED] active:scale-95 transition-[transform,opacity] duration-300 cursor-pointer whitespace-nowrap will-change-transform`}
+              >
+                <span className="text-sm font-bold text-[#1C1410]">
+                  Repost / Status
+                </span>
+                <span className="flex h-9 w-9 items-center justify-center rounded-full bg-[radial-gradient(circle_at_35%_28%,#FFB066_0%,#EA580C_56%,#9A3412_100%)] text-white shadow-[inset_0_1.5px_2px_rgba(255,255,255,0.45),inset_0_-1.5px_3px_rgba(124,45,18,0.45)]">
+                  <Send className="h-4 w-4 -translate-x-0.5 translate-y-0.5" />
+                </span>
+              </button>
+            </div>
 
+            {/* Larger Prominent Spherical 3D (+) Toggle Button */}
             <button
               type="button"
               onClick={() => setMenuOpen((o) => !o)}
-              aria-label={menuOpen ? 'Hide actions' : 'Open Save, Share, Reshare'}
-              className="flex h-12 w-12 items-center justify-center rounded-full bg-[radial-gradient(circle_at_35%_28%,#FFB066_0%,#F26314_56%,#B83B08_100%)] text-white shadow-[inset_0_2.5px_4px_rgba(255,255,255,0.5),inset_0_-3px_5px_rgba(124,45,18,0.5)] hover:brightness-105 active:scale-95 transition-transform cursor-pointer"
+              aria-expanded={menuOpen}
+              aria-label={menuOpen ? 'Hide actions' : 'Open Save, Share, Repost'}
+              className="pointer-events-auto flex h-14 w-14 items-center justify-center rounded-full bg-[radial-gradient(circle_at_35%_28%,#FFB066_0%,#F26314_56%,#B83B08_100%)] text-white shadow-[0_6px_18px_rgba(234,88,12,0.45),inset_0_2.5px_4px_rgba(255,255,255,0.5),inset_0_-3px_5px_rgba(124,45,18,0.5)] hover:brightness-105 active:scale-92 transition-transform duration-200 cursor-pointer"
             >
               <Plus
-                className={`h-6 w-6 stroke-[2.8] transition-transform duration-200 ${
-                  menuOpen ? 'rotate-45' : 'rotate-0'
+                className={`h-7 w-7 stroke-[2.8] transition-transform duration-300 ease-[cubic-bezier(0.34,1.56,0.64,1)] ${
+                  menuOpen ? 'rotate-45 scale-110' : 'rotate-0 scale-100'
                 }`}
               />
             </button>
@@ -759,7 +831,7 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
         )}
       </div>
 
-      {/* Persistent Bottom Ad Strip */}
+      {/* Persistent Bottom Google AdSense Banner Strip */}
       <div className="shrink-0 border-t border-[#F5D4BC] bg-white pb-safe">
         <div className="mx-auto max-w-7xl">
           <AdSenseSlot

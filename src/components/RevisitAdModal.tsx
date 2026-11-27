@@ -73,14 +73,14 @@ export const RevisitAdModal: React.FC<RevisitAdModalProps> = ({
       aria-label="Full Page Sponsored Ad"
     >
       {/* Top Bhagwa-Accented Bar with 5s Spinning Circular Countdown -> "Continue to App" */}
-      <div className="flex h-15 shrink-0 items-center justify-between gap-3 border-b border-[#F3DDD0] bg-white px-3.5 sm:px-6 shadow-xs">
-        <div className="inline-flex items-center gap-2 min-w-0">
+      <div className="flex h-[68px] shrink-0 items-center justify-between gap-3 border-b border-[#F3DDD0] bg-white px-3.5 sm:px-6 shadow-xs">
+        <div className="inline-flex items-center gap-3 min-w-0">
           <AppLogo size="sm" variant="on-light" />
           <span className="flex flex-col leading-none min-w-0">
-            <span className="text-[14px] sm:text-[16px] font-bold text-[#1C1410] truncate leading-tight">
+            <span className="text-[19px] sm:text-[21px] font-extrabold text-[#1C1410] truncate leading-tight">
               Status Saver
             </span>
-            <span className="text-[10px] font-normal text-[#7C5B47] truncate leading-none mt-1">
+            <span className="text-[11px] font-medium text-[#7C5B47] truncate leading-none mt-1">
               Powered by VidSaver.in
             </span>
           </span>

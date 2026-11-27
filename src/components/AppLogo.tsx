@@ -14,12 +14,12 @@ export const AppLogo: React.FC<AppLogoProps> = ({
       ? 'h-24 w-24 rounded-[26px]'
       : size === 'md'
         ? 'h-14 w-14 rounded-2xl'
-        : 'h-9 w-9 rounded-[10px]';
+        : 'h-12 w-12 rounded-[14px]';
 
   const frameClass =
     variant === 'on-saffron'
-      ? 'ring-1 ring-white/35'
-      : 'ring-1 ring-[#EA580C]/20';
+      ? 'ring-1.5 ring-white/45 shadow-sm'
+      : 'ring-1 ring-[#EA580C]/25 shadow-xs';
 
   return (
     <img

@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Check, Film, Image as ImageIcon, Play, Plus } from 'lucide-react';
+import { Check, Film, Image as ImageIcon, Play } from 'lucide-react';
 import { StatusItem } from '../types';
 
 interface StatusCardProps {
@@ -72,11 +72,11 @@ const StatusCardInner: React.FC<StatusCardProps> = ({
           </div>
         )}
 
-        {/* Clean Video play badge (zero filename or dark shadow clutter) */}
+        {/* Clean Video play badge */}
         {isVideo && (
           <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-            <span className="flex h-10 w-10 items-center justify-center rounded-full bg-[radial-gradient(circle_at_35%_30%,#FFA452_0%,#EA580C_70%,#C2410C_100%)] text-white shadow-[inset_0_1.5px_2px_rgba(255,255,255,0.45),inset_0_-1.5px_3px_rgba(124,45,18,0.45)]">
-              <Play className="h-4 w-4 fill-current translate-x-0.5" />
+            <span className="flex h-11 w-11 items-center justify-center rounded-full bg-[radial-gradient(circle_at_35%_30%,#FFA452_0%,#EA580C_70%,#C2410C_100%)] text-white shadow-[inset_0_1.5px_2px_rgba(255,255,255,0.45),inset_0_-1.5px_3px_rgba(124,45,18,0.45)]">
+              <Play className="h-5 w-5 fill-current translate-x-0.5" />
             </span>
           </div>
         )}
@@ -85,24 +85,11 @@ const StatusCardInner: React.FC<StatusCardProps> = ({
         {isSaved && (
           <span
             aria-label="Saved in Gallery"
-            className="pointer-events-none absolute top-1.5 left-1.5 flex h-5 w-5 items-center justify-center rounded-full bg-[#EA580C] text-white"
+            className="pointer-events-none absolute top-1.5 left-1.5 flex h-5 w-5 items-center justify-center rounded-full bg-[#EA580C] text-white shadow-xs"
           >
             <Check className="h-3 w-3 stroke-[3]" />
           </span>
         )}
-
-        {/* Clean corner (+) button — zero filenames anywhere */}
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            onOpen(item);
-          }}
-          aria-label="Open status"
-          className="absolute bottom-2 right-2 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[radial-gradient(circle_at_35%_28%,#FFB066_0%,#F26314_56%,#B83B08_100%)] text-white shadow-[inset_0_2px_3px_rgba(255,255,255,0.5),inset_0_-2px_4px_rgba(124,45,18,0.5)] active:scale-95 transition-transform cursor-pointer"
-        >
-          <Plus className="h-4 w-4 stroke-[2.8]" />
-        </button>
       </div>
     </article>
   );

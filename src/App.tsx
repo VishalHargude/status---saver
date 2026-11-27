@@ -656,22 +656,22 @@ export default function App() {
       {/* Bhagwa Launch Splash with WhatsApp Status Logo */}
       {showSplash && <LaunchSplash onComplete={() => setShowSplash(false)} />}
 
-      {/* Sticky Top Branding Bar + Mobile Category Tabs — starts cleanly right below phone top status icons */}
+      {/* Sticky Top Branding Bar + Mobile Category Tabs — Fixed Stable Position */}
       <div className="sticky top-0 z-30 shadow-sm">
         <header className="bg-gradient-to-r from-[#D9480F] via-[#EA580C] to-[#F97316] text-white pt-[env(safe-area-inset-top)]">
-          <div className="mx-auto flex h-13 max-w-6xl items-center justify-between gap-4 px-3 sm:px-5">
-            {/* Zone 1: Compact Status Saver Logo + Title + Powered by VidSaver.in */}
+          <div className="mx-auto flex h-[68px] max-w-6xl items-center justify-between gap-4 px-3.5 sm:px-5">
+            {/* Zone 1: Prominent Status Saver Logo + Bigger Title + Powered by VidSaver.in */}
             <button
               type="button"
               onClick={() => setActiveTab('images')}
-              className="inline-flex min-w-0 items-center gap-2.5 cursor-pointer text-left"
+              className="inline-flex min-w-0 items-center gap-3 cursor-pointer text-left"
             >
               <AppLogo size="sm" variant="on-saffron" />
               <span className="flex min-w-0 flex-col leading-none">
-                <span className="truncate text-[15px] sm:text-[17px] font-bold tracking-wide text-white leading-tight">
+                <span className="truncate text-[20px] sm:text-[22px] font-extrabold tracking-wide text-white leading-tight">
                   Status Saver
                 </span>
-                <span className="text-[10px] font-normal text-white/85 leading-none mt-1 truncate">
+                <span className="text-[11px] sm:text-[12px] font-medium text-white/90 leading-none mt-1 truncate">
                   Powered by VidSaver.in
                 </span>
               </span>
@@ -867,15 +867,16 @@ export default function App() {
             </button>
           </div>
         ) : (
-          <div className="space-y-1.5">
+          <div className="space-y-2">
             {itemChunks.map((chunk, chunkIdx) => {
+              // Show Google AdSense inline ad strip cleanly inside Images & Videos feeds
               const showInlineAd =
-                chunk.items.length > gridCols || chunkIdx < itemChunks.length - 1;
+                chunk.items.length >= 2 || chunkIdx < itemChunks.length - 1;
               const inlineAd = getAdCreative(adSeed + chunkIdx + 1);
 
               return (
                 <React.Fragment key={`${activeTab}_chunk_${chunkIdx}`}>
-                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-1 sm:gap-1.5">
+                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-1.5 sm:gap-2">
                     {chunk.items.map((item, offset) => (
                       <StatusCard
                         key={item.id}
@@ -889,9 +890,9 @@ export default function App() {
                     ))}
                   </div>
 
-                  {/* Full-width Inline Ad Strip after every 2 lines — refreshes on screen change */}
+                  {/* Full-width Google AdSense Inline Ad Strip across Images & Videos */}
                   {showInlineAd && (
-                    <div className="overflow-hidden rounded-lg border border-[#F5D4BC] bg-white">
+                    <div className="overflow-hidden rounded-xl border border-[#F5D4BC] bg-white shadow-2xs">
                       <AdSenseSlot
                         slotId={ADSENSE_SLOTS.infeed}
                         refreshKey={`infeed_${activeTab}_${chunkIdx}_${adSeed}`}
@@ -998,12 +999,12 @@ export default function App() {
         </div>
       )}
 
-      {/* Compact Toast */}
+      {/* Compact Toast — z-[90] so Save/Share confirmations ALWAYS show above Fullscreen Viewer */}
       {toast && (
         <div
           role="status"
           aria-live="polite"
-          className="fixed bottom-16 right-3 left-3 sm:left-auto sm:max-w-sm z-50 flex items-center gap-2 rounded-xl bg-[#1C1410] px-3.5 py-2.5 text-xs sm:text-sm font-semibold text-white shadow-xl border border-[#EA580C]/40"
+          className="fixed bottom-16 right-3 left-3 sm:left-auto sm:max-w-sm z-[90] flex items-center gap-2 rounded-xl bg-[#1C1410] px-3.5 py-2.5 text-xs sm:text-sm font-semibold text-white shadow-xl border border-[#EA580C]/40"
         >
           <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[#EA580C] text-white">
             <Check className="h-3 w-3 stroke-[3]" />

@@ -1,6 +1,7 @@
 package com.vidsaver.statussaver
 
 import android.annotation.SuppressLint
+import android.content.ClipData
 import android.content.ContentValues
 import android.content.Intent
 import android.graphics.Bitmap
@@ -17,6 +18,7 @@ import android.provider.MediaStore
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
+import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -44,11 +46,11 @@ import java.util.concurrent.Executors
 
 /**
  * Status Saver — Ultra-Fast Native Android Standalone APK
- * - Clean system status-bar inset spacer on normal screen (branding starts right below phone icons)
- * - True immersive fullscreen mode while viewing images/videos (hides top phone icons cleanly)
- * - Deterministic JS Back-stack delegation (never exits app directly on Back press)
- * - 2-second app background/revisit detection for 5-second full-page circular countdown ad
- * - Single-cursor DocumentsContract SAF scan + fast disk-cached photo/video thumbnails + HTTP 206 streaming
+ * - Fixed stable top status-bar spacer so branding bar NEVER jumps when opening images/videos
+ * - Hides phone top system icons cleanly while viewing media in fullscreen
+ * - Reliable MediaStore gallery save + Android 10–15 FileProvider/ClipData WhatsApp Share & Reshare
+ * - AdSense-friendly WebView (3P cookies, iframe sub-frame support, clean mobile Chrome UA)
+ * - Fast RGB_565 cached thumbnails + HTTP 206 Partial Content streaming + versioned warm cache
  */
 class MainActivity : AppCompatActivity() {
 
@@ -58,7 +60,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var webView: WebView
 
     private val prefs by lazy { getSharedPreferences("status_saver_prefs", MODE_PRIVATE) }
-    private val ioExecutor = Executors.newFixedThreadPool(3)
+    private val ioExecutor = Executors.newFixedThreadPool(4)
 
     private val appUrl = "https://status-saver-bxgq.vercel.app"
     private val appHost = "status-saver-bxgq.vercel.app"
@@ -108,7 +110,7 @@ class MainActivity : AppCompatActivity() {
         @Suppress("DEPRECATION")
         window.navigationBarColor = Color.TRANSPARENT
 
-        // Vertical layout: [Bhagwa Status Bar Spacer] -> [WebView] -> [Bottom Nav Spacer]
+        // Fixed layout: [Stable Bhagwa Top Spacer] -> [WebView] -> [Bottom Nav Spacer]
         rootLayout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(saffronColor)
@@ -128,6 +130,7 @@ class MainActivity : AppCompatActivity() {
 
         webView = WebView(this).apply {
             setLayerType(View.LAYER_TYPE_HARDWARE, null)
+            overScrollMode = View.OVER_SCROLL_NEVER
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 0,
@@ -148,7 +151,7 @@ class MainActivity : AppCompatActivity() {
         rootLayout.addView(navBarSpacer)
         setContentView(rootLayout)
 
-        // Apply exact system bar insets so normal UI always begins strictly BELOW the phone's top icons
+        // Measure system status bar + cutout once and keep top spacer FIXED so branding never jumps
         ViewCompat.setOnApplyWindowInsetsListener(rootLayout) { _, windowInsets ->
             val topBars = windowInsets.getInsetsIgnoringVisibility(
                 WindowInsetsCompat.Type.statusBars() or WindowInsetsCompat.Type.displayCutout()
@@ -170,12 +173,23 @@ class MainActivity : AppCompatActivity() {
             databaseEnabled = true
             mediaPlaybackRequiresUserGesture = false
             allowFileAccess = true
-            cacheMode = WebSettings.LOAD_NO_CACHE
+            cacheMode = WebSettings.LOAD_DEFAULT
             mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+            // Clean Chrome Mobile UA so Google AdSense serves responsive ads cleanly
+            userAgentString = userAgentString.replace("; wv)", ")")
         }
 
-        // Clear stale cached HTML/JS from older installs on launch
-        webView.clearCache(true)
+        // Enable 3P cookies for Google AdSense
+        CookieManager.getInstance().setAcceptCookie(true)
+        CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true)
+
+        // Clear stale HTML/JS cache ONCE per APK update, then stay warm for ultra-fast zero-lag launches
+        val lastCacheVer = prefs.getInt(KEY_CACHE_VERSION, 0)
+        if (lastCacheVer < CACHE_VERSION) {
+            webView.clearCache(true)
+            prefs.edit().putInt(KEY_CACHE_VERSION, CACHE_VERSION).apply()
+        }
+
         webView.webChromeClient = WebChromeClient()
         webView.addJavascriptInterface(StatusBridge(), "AndroidStatusBridge")
 
@@ -184,6 +198,8 @@ class MainActivity : AppCompatActivity() {
                 view: WebView?,
                 request: WebResourceRequest?
             ): Boolean {
+                // Allow Google AdSense and embedded ad sub-frames to load cleanly inside WebView
+                if (request?.isForMainFrame == false) return false
                 val uri = request?.url ?: return false
                 if (uri.host == appHost) return false
                 return try {
@@ -224,7 +240,7 @@ class MainActivity : AppCompatActivity() {
             }
         })
 
-        // Pre-warm status scan on background thread immediately while WebView loads
+        // Pre-warm status scan immediately on background thread
         pushStatusesAsync()
         webView.loadUrl(appUrl)
     }
@@ -249,7 +265,7 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
-        // If user left the app for >= 2 seconds and came back, trigger the 5-second full-page revisit ad
+        // If user left the app for >= 2 seconds and returned, show 5s full-page circular countdown ad
         if (leftAt > 0L) {
             val awayMs = System.currentTimeMillis() - leftAt
             if (awayMs >= 2000L && ::webView.isInitialized) {
@@ -268,11 +284,14 @@ class MainActivity : AppCompatActivity() {
         super.onDestroy()
     }
 
+    /**
+     * Always keep statusBarSpacer fixed at lastTopInset so the Bhagwa branding bar NEVER jumps up/down
+     * when opening or closing images/videos, even while system status icons hide cleanly in fullscreen!
+     */
     private fun updateSpacerHeights() {
-        val targetTop = if (isFullscreenMode) 0 else lastTopInset
         val topParams = statusBarSpacer.layoutParams
-        if (topParams.height != targetTop) {
-            topParams.height = targetTop
+        if (topParams.height != lastTopInset) {
+            topParams.height = lastTopInset
             statusBarSpacer.layoutParams = topParams
         }
 
@@ -281,9 +300,6 @@ class MainActivity : AppCompatActivity() {
             bottomParams.height = lastBottomInset
             navBarSpacer.layoutParams = bottomParams
         }
-        navBarSpacer.setBackgroundColor(
-            if (isFullscreenMode) Color.parseColor("#FFFFFF") else Color.WHITE
-        )
     }
 
     private fun applyFullscreenMode(enabled: Boolean) {
@@ -413,7 +429,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * Generates and disk-caches fast (~15KB) 360px JPEG thumbnails for BOTH photos & videos.
+     * Ultra-fast RGB_565 disk-cached thumbnails for BOTH photos & videos (zero UI lag).
      */
     private fun serveFastThumbnail(url: String): WebResourceResponse {
         val headers = mapOf(
@@ -423,7 +439,7 @@ class MainActivity : AppCompatActivity() {
         return try {
             val encoded = url.removePrefix(thumbPrefix)
             val fileUri = Uri.parse(Uri.decode(encoded))
-            val thumbDir = File(cacheDir, "status_thumbs_v2").apply { mkdirs() }
+            val thumbDir = File(cacheDir, "status_thumbs_v3").apply { mkdirs() }
             val cacheKey = encoded.hashCode().toString()
             val cacheFile = File(thumbDir, "$cacheKey.jpg")
 
@@ -440,7 +456,7 @@ class MainActivity : AppCompatActivity() {
 
             if (bitmap != null) {
                 FileOutputStream(cacheFile).use { out ->
-                    bitmap.compress(Bitmap.CompressFormat.JPEG, 80, out)
+                    bitmap.compress(Bitmap.CompressFormat.JPEG, 76, out)
                 }
                 bitmap.recycle()
                 return WebResourceResponse("image/jpeg", "UTF-8", 200, "OK", headers, FileInputStream(cacheFile))
@@ -465,10 +481,10 @@ class MainActivity : AppCompatActivity() {
                 val frame = retriever.getFrameAtTime(500_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
                     ?: retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
                     ?: retriever.frameAtTime
-                if (frame != null) return scaleDown(frame, 420)
+                if (frame != null) return scaleDown(frame, 480)
             }
         } catch (_: Exception) {
-            // Try DocumentsContract thumbnail below
+            // Fallback below
         } finally {
             try {
                 retriever.release()
@@ -483,7 +499,7 @@ class MainActivity : AppCompatActivity() {
                 Point(360, 480),
                 null
             )
-            sysThumb?.let { scaleDown(it, 420) }
+            sysThumb?.let { scaleDown(it, 480) }
         } catch (_: Exception) {
             null
         }
@@ -493,8 +509,11 @@ class MainActivity : AppCompatActivity() {
         return try {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             contentResolver.openInputStream(fileUri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
-            val sampleSize = calculateInSampleSize(bounds.outWidth, bounds.outHeight, 360, 480)
-            val opts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+            val sampleSize = calculateInSampleSize(bounds.outWidth, bounds.outHeight, 320, 440)
+            val opts = BitmapFactory.Options().apply {
+                inSampleSize = sampleSize
+                inPreferredConfig = Bitmap.Config.RGB_565
+            }
             contentResolver.openInputStream(fileUri)?.use { BitmapFactory.decodeStream(it, null, opts) }
         } catch (_: Exception) {
             null
@@ -502,7 +521,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * Full HTTP Byte-Range (206 Partial Content) streaming so <video> preview, playback, and seeking work instantly!
+     * Full HTTP Byte-Range (206 Partial Content) streaming for instant <video> playback & seeking.
      */
     private fun serveFullMedia(
         url: String,
@@ -625,15 +644,20 @@ class MainActivity : AppCompatActivity() {
         return inSampleSize
     }
 
+    private fun resolveSourceUri(virtualUrl: String): Uri? {
+        val rawEncoded = when {
+            virtualUrl.startsWith(mediaPrefix) -> virtualUrl.removePrefix(mediaPrefix)
+            virtualUrl.startsWith(thumbPrefix) -> virtualUrl.removePrefix(thumbPrefix)
+            else -> return null
+        }
+        return Uri.parse(Uri.decode(rawEncoded))
+    }
+
     private fun saveMediaToGallery(virtualUrl: String, filename: String, mimeType: String): Boolean {
         return try {
-            val rawEncoded = when {
-                virtualUrl.startsWith(mediaPrefix) -> virtualUrl.removePrefix(mediaPrefix)
-                virtualUrl.startsWith(thumbPrefix) -> virtualUrl.removePrefix(thumbPrefix)
-                else -> return false
-            }
-            val sourceUri = Uri.parse(Uri.decode(rawEncoded))
-            val isVideo = mimeType.startsWith("video/")
+            val sourceUri = resolveSourceUri(virtualUrl) ?: return false
+            val effectiveMime = mimeType.ifBlank { guessMimeFromName(filename) }
+            val isVideo = effectiveMime.startsWith("video/")
             val collection = if (isVideo) {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
@@ -650,7 +674,7 @@ class MainActivity : AppCompatActivity() {
 
             val values = ContentValues().apply {
                 put(MediaStore.MediaColumns.DISPLAY_NAME, filename)
-                put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
+                put(MediaStore.MediaColumns.MIME_TYPE, effectiveMime)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     val dir = if (isVideo) Environment.DIRECTORY_MOVIES else Environment.DIRECTORY_PICTURES
                     put(MediaStore.MediaColumns.RELATIVE_PATH, "$dir/Status Saver")
@@ -659,16 +683,23 @@ class MainActivity : AppCompatActivity() {
             }
 
             val destUri = contentResolver.insert(collection, values) ?: return false
+            var copiedBytes = 0L
             contentResolver.openInputStream(sourceUri)?.use { input ->
                 contentResolver.openOutputStream(destUri)?.use { output ->
-                    input.copyTo(output)
+                    copiedBytes = input.copyTo(output)
+                    output.flush()
                 }
+            }
+            if (copiedBytes <= 0L) {
+                contentResolver.delete(destUri, null, null)
+                return false
             }
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                values.clear()
-                values.put(MediaStore.MediaColumns.IS_PENDING, 0)
-                contentResolver.update(destUri, values, null, null)
+                val doneValues = ContentValues().apply {
+                    put(MediaStore.MediaColumns.IS_PENDING, 0)
+                }
+                contentResolver.update(destUri, doneValues, null, null)
             }
             true
         } catch (_: Exception) {
@@ -683,20 +714,20 @@ class MainActivity : AppCompatActivity() {
         whatsappOnly: Boolean
     ): Boolean {
         return try {
-            val rawEncoded = when {
-                virtualUrl.startsWith(mediaPrefix) -> virtualUrl.removePrefix(mediaPrefix)
-                virtualUrl.startsWith(thumbPrefix) -> virtualUrl.removePrefix(thumbPrefix)
-                else -> return false
-            }
-            val sourceUri = Uri.parse(Uri.decode(rawEncoded))
+            val sourceUri = resolveSourceUri(virtualUrl) ?: return false
+            val effectiveMime = mimeType.ifBlank { guessMimeFromName(filename) }
+            val safeFileName = filename.replace(Regex("[^a-zA-Z0-9._-]"), "_")
             val shareDir = File(cacheDir, "shared_statuses").apply { mkdirs() }
-            val tempFile = File(shareDir, filename)
+            val tempFile = File(shareDir, safeFileName)
 
+            var copiedBytes = 0L
             contentResolver.openInputStream(sourceUri)?.use { input ->
                 FileOutputStream(tempFile).use { output ->
-                    input.copyTo(output)
+                    copiedBytes = input.copyTo(output)
+                    output.flush()
                 }
             }
+            if (copiedBytes <= 0L || !tempFile.exists()) return false
 
             val shareUri = FileProvider.getUriForFile(
                 this,
@@ -705,26 +736,49 @@ class MainActivity : AppCompatActivity() {
             )
 
             val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                type = mimeType
+                type = effectiveMime
                 putExtra(Intent.EXTRA_STREAM, shareUri)
+                clipData = ClipData.newRawUri("Status", shareUri)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                if (whatsappOnly) {
-                    setPackage("com.whatsapp")
-                }
             }
 
             runOnUiThread {
-                try {
-                    if (whatsappOnly) {
-                        startActivity(shareIntent)
-                    } else {
-                        startActivity(Intent.createChooser(shareIntent, "Share Status"))
+                if (whatsappOnly) {
+                    val launched = tryLaunchPackage(shareIntent, "com.whatsapp") ||
+                        tryLaunchPackage(shareIntent, "com.whatsapp.w4b")
+                    if (!launched) {
+                        shareIntent.setPackage(null)
+                        val chooser = Intent.createChooser(shareIntent, "Repost to WhatsApp Status").apply {
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                        try {
+                            startActivity(chooser)
+                        } catch (_: Exception) {
+                        }
                     }
-                } catch (_: Exception) {
-                    shareIntent.setPackage(null)
-                    startActivity(Intent.createChooser(shareIntent, "Share Status"))
+                } else {
+                    val chooser = Intent.createChooser(shareIntent, "Share Status").apply {
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    try {
+                        startActivity(chooser)
+                    } catch (_: Exception) {
+                    }
                 }
             }
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun tryLaunchPackage(baseIntent: Intent, pkg: String): Boolean {
+        return try {
+            val intent = Intent(baseIntent).apply {
+                setPackage(pkg)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            startActivity(intent)
             true
         } catch (_: Exception) {
             false
@@ -788,5 +842,7 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         private const val KEY_TREE_URI = "wa_tree_uri"
+        private const val KEY_CACHE_VERSION = "web_cache_ver"
+        private const val CACHE_VERSION = 2
     }
 }
