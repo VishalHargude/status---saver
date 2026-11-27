@@ -1,0 +1,8 @@
+{
+  "name": "Status Saver - WA Status Saver",
+  "description": "Zero-server WhatsApp Status Saver PWA with automatic phone gallery saving, offline IndexedDB vault, and Marathi/English interface.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

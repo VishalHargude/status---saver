@@ -1,0 +1,6 @@
+/manifest.json /manifest.json 200
+/manifest.webmanifest /manifest.webmanifest 200
+/sw.js /sw.js 200
+/registerSW.js /registerSW.js 200
+/screenshots/* /screenshots/:splat 200
+/* /index.html 200

@@ -1,0 +1,97 @@
+import React from 'react';
+import { ExternalLink, LogOut, RotateCcw } from 'lucide-react';
+import { AdSenseSlot } from './AdSenseSlot';
+import { ADSENSE_SLOTS } from '../lib/adsense';
+import { getAdCreative } from '../data/adCreatives';
+
+interface ExitAdModalProps {
+  adSeed?: number;
+  onStay: () => void;
+  onExit: () => void;
+}
+
+export const ExitAdModal: React.FC<ExitAdModalProps> = ({
+  adSeed = 0,
+  onStay,
+  onExit,
+}) => {
+  const creative = getAdCreative(adSeed + 2);
+
+  return (
+    <div
+      className="fixed inset-0 z-[60] flex items-center justify-center bg-black/65 backdrop-blur-xs p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="exit-dialog-title"
+    >
+      <div className="w-full max-w-sm overflow-hidden rounded-3xl bg-white text-[#1C1410] shadow-2xl border border-[#FED7AA]">
+        {/* Google AdSense Slot inside Exit Box (refreshes each time exit modal opens) */}
+        <div className="border-b border-[#F8DAC0] bg-[#FFF8F3]">
+          <AdSenseSlot
+            slotId={ADSENSE_SLOTS.exit}
+            refreshKey={`exit_${adSeed}`}
+            format="rectangle"
+            minHeightClass="min-h-[110px]"
+            fallback={
+              <a
+                href={creative.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="block bg-white p-4 hover:bg-[#FFF9F4] transition-colors"
+              >
+                <div className="flex items-center justify-between text-[11px] font-bold text-[#C2410C]">
+                  <span>{creative.badge}</span>
+                  <ExternalLink className="h-3.5 w-3.5" />
+                </div>
+                <div className="mt-2.5 flex flex-col items-start gap-2">
+                  <img
+                    src="/assets/aistudio/Vidsaver_logo_c04caae7.JPG"
+                    alt="VidSaver"
+                    referrerPolicy="no-referrer"
+                    className="h-9 w-auto object-contain"
+                  />
+                  <div>
+                    <p className="text-sm font-bold text-[#1C1410]">{creative.headline}</p>
+                    <p className="mt-0.5 text-xs text-[#6B5446] leading-relaxed">
+                      {creative.subtitle}
+                    </p>
+                  </div>
+                </div>
+              </a>
+            }
+          />
+        </div>
+
+        {/* Exit Prompt & Actions */}
+        <div className="p-5 text-center">
+          <h2 id="exit-dialog-title" className="text-lg font-bold text-[#1C1410]">
+            Do you want to exit?
+          </h2>
+          <p className="mt-1 text-xs font-medium text-[#6B5446]">
+            Are you sure you want to leave Status Saver?
+          </p>
+
+          <div className="mt-5 grid grid-cols-2 gap-3">
+            <button
+              type="button"
+              onClick={onStay}
+              className="inline-flex items-center justify-center gap-1.5 min-h-[44px] rounded-xl bg-[#EA580C] text-white text-sm font-bold hover:bg-[#C2410C] transition-colors cursor-pointer"
+            >
+              <RotateCcw className="h-4 w-4" />
+              <span>Stay</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={onExit}
+              className="inline-flex items-center justify-center gap-1.5 min-h-[44px] rounded-xl border border-[#E7CFC0] bg-[#FFF8F3] text-[#5C4A3F] text-sm font-bold hover:bg-[#FFEDD5] transition-colors cursor-pointer"
+            >
+              <LogOut className="h-4 w-4" />
+              <span>Exit</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
