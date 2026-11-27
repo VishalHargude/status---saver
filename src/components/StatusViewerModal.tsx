@@ -121,17 +121,8 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
   }, []);
 
   const goToIndex = useCallback(
-    (nextIndex: number, countTowardsAd: boolean) => {
+    (nextIndex: number, _countTowardsAd: boolean) => {
       if (nextIndex < 0 || nextIndex >= items.length) return;
-
-      if (countTowardsAd) {
-        stepsSinceLastAdRef.current += 1;
-        if (stepsSinceLastAdRef.current >= ITEMS_PER_AD) {
-          stepsSinceLastAdRef.current = 0;
-          setAdSecondsLeft(AD_DURATION_SECONDS);
-          setAdActive(true);
-        }
-      }
 
       dismissSwipeHint();
       setViewerAdTick((t) => t + 1);

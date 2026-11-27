@@ -39,6 +39,7 @@ import { StatusCard } from './components/StatusCard';
 import { StatusViewerModal } from './components/StatusViewerModal';
 import { AboutUsModal } from './components/AboutUsModal';
 import { ExitAdModal } from './components/ExitAdModal';
+import { RevisitAdModal } from './components/RevisitAdModal';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { AdSenseSlot } from './components/AdSenseSlot';
 import { ADSENSE_SLOTS, ensureAdSenseScriptLoaded } from './lib/adsense';
@@ -79,6 +80,7 @@ export default function App() {
   const [menuOpen, setMenuOpen] = useState(false);
   const [showAbout, setShowAbout] = useState(false);
   const [showExitModal, setShowExitModal] = useState(false);
+  const [showSendFullPageAd, setShowSendFullPageAd] = useState(false);
   const [exitedScreen, setExitedScreen] = useState(false);
   const [adSeed, setAdSeed] = useState<number>(0);
 
@@ -434,8 +436,10 @@ export default function App() {
       showToast(
         status === 'shared' ? 'Share opened' : 'Saved to Gallery — ready to share!'
       );
+      rotateScreenAds();
+      setShowSendFullPageAd(true);
     },
-    [showToast]
+    [showToast, rotateScreenAds]
   );
 
   const handleReshare = useCallback(
@@ -446,8 +450,10 @@ export default function App() {
           ? 'Select WhatsApp → My Status to repost!'
           : 'Saved to Gallery — open WhatsApp Status to post!'
       );
+      rotateScreenAds();
+      setShowSendFullPageAd(true);
     },
-    [showToast]
+    [showToast, rotateScreenAds]
   );
 
   const handleShareApp = useCallback(async () => {
@@ -739,15 +745,8 @@ export default function App() {
             <p className="mt-2 text-xs sm:text-sm leading-relaxed text-[#6B5446]">
               {hasPermission
                 ? 'View any status in WhatsApp, then swipe down from top of screen to see it here instantly.'
-                : 'Grant one-time permission to your WhatsApp .Statuses folder so viewed photos, videos, and stickers load automatically.'}
+                : 'Grant one-time folder permission so your viewed WhatsApp photos, videos, and stickers load automatically.'}
             </p>
-
-            <div className="mt-4 rounded-xl bg-[#FFF8F3] border border-[#F5E6DA] px-3 py-2.5 text-left text-[11px] sm:text-xs text-[#5C4A3F] space-y-1">
-              <p className="font-bold text-[#C2410C]">WhatsApp Folder Path:</p>
-              <p className="break-all font-medium">
-                Android → media → com.whatsapp → WhatsApp → Media → .Statuses
-              </p>
-            </div>
 
             <button
               type="button"
@@ -925,14 +924,7 @@ export default function App() {
               </p>
             </div>
 
-            <div className="p-5 space-y-4">
-              <div className="rounded-xl bg-[#FFF8F3] border border-[#F5E6DA] p-3 text-xs text-[#5C4A3F] space-y-1.5">
-                <p className="font-bold text-[#1C1410]">Tap &ldquo;Use this folder&rdquo; on:</p>
-                <p className="break-all font-semibold text-[#C2410C]">
-                  Android → media → com.whatsapp → WhatsApp → Media → .Statuses
-                </p>
-              </div>
-
+            <div className="p-5">
               <div className="flex items-center gap-2.5">
                 <button
                   type="button"
@@ -987,6 +979,17 @@ export default function App() {
           adSeed={adSeed}
           onStay={handleStayInApp}
           onExit={handleConfirmExit}
+        />
+      )}
+
+      {/* Full-Page Ad shown ONLY after sending / sharing a status */}
+      {showSendFullPageAd && (
+        <RevisitAdModal
+          adSeed={adSeed}
+          onComplete={() => {
+            setShowSendFullPageAd(false);
+            rotateScreenAds();
+          }}
         />
       )}
     </div>

@@ -18,7 +18,7 @@ export const RevisitAdModal: React.FC<RevisitAdModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-[65] flex flex-col bg-[#FFF8F3] text-[#1C1410]"
+      className="fixed inset-0 z-[75] flex flex-col bg-[#FFF8F3] text-[#1C1410]"
       role="dialog"
       aria-modal="true"
       aria-label="App Open Full Page Ad"
