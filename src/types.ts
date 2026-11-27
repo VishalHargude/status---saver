@@ -10,6 +10,7 @@ export interface StatusItem {
   size: number;
   createdAt: number;
   previewUrl: string;
+  thumbUrl?: string;
   durationSec?: number;
   isRealVideo?: boolean;
   blob?: Blob;

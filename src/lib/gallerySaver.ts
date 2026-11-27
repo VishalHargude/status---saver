@@ -4,6 +4,7 @@ export interface NativeWhatsAppStatusPayload {
   id?: string;
   name: string;
   url: string;
+  thumbUrl?: string;
   mimeType?: string;
   size?: number;
   createdAt?: number;
@@ -60,6 +61,7 @@ export function normalizeNativeStatuses(
       durationSec: entry.durationSec,
       createdAt: entry.createdAt ?? Date.now(),
       previewUrl: entry.url,
+      thumbUrl: entry.thumbUrl,
       isRealVideo: kind === 'video',
     });
   }

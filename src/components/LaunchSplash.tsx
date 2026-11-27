@@ -9,8 +9,8 @@ export const LaunchSplash: React.FC<LaunchSplashProps> = ({ onComplete }) => {
   const [fading, setFading] = useState(false);
 
   useEffect(() => {
-    const fadeTimer = window.setTimeout(() => setFading(true), 950);
-    const doneTimer = window.setTimeout(() => onComplete(), 1250);
+    const fadeTimer = window.setTimeout(() => setFading(true), 280);
+    const doneTimer = window.setTimeout(() => onComplete(), 480);
     return () => {
       window.clearTimeout(fadeTimer);
       window.clearTimeout(doneTimer);

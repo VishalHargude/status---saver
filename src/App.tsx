@@ -202,18 +202,11 @@ export default function App() {
     window.addEventListener('pageshow', refreshLiveStatuses);
     window.addEventListener('whatsapp-statuses-updated', handleNativePush);
 
-    const poll = window.setInterval(() => {
-      if (document.visibilityState === 'visible') {
-        void syncRealtimeStatuses(waFolderHandle, false);
-      }
-    }, 2000);
-
     return () => {
       document.removeEventListener('visibilitychange', refreshLiveStatuses);
       window.removeEventListener('focus', refreshLiveStatuses);
       window.removeEventListener('pageshow', refreshLiveStatuses);
       window.removeEventListener('whatsapp-statuses-updated', handleNativePush);
-      window.clearInterval(poll);
     };
   }, [waFolderHandle, syncRealtimeStatuses, applyLiveStatuses]);
 
@@ -835,7 +828,7 @@ export default function App() {
       {(() => {
         const bottomAd = getAdCreative(adSeed);
         return (
-          <div className="fixed bottom-0 inset-x-0 z-30 border-t border-[#F5D4BC] bg-white/95 backdrop-blur-md pb-safe shadow-[0_-2px_10px_rgba(234,88,12,0.08)]">
+          <div className="fixed bottom-0 inset-x-0 z-30 border-t border-[#F5D4BC] bg-white pb-safe shadow-[0_-2px_10px_rgba(234,88,12,0.08)]">
             <div className="mx-auto max-w-6xl">
               <AdSenseSlot
                 slotId={ADSENSE_SLOTS.bottom}

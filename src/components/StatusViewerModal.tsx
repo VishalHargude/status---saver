@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { StatusItem } from '../types';
 import { formatDuration } from '../lib/gallerySaver';
+import { AppLogo } from './AppLogo';
 import { AdSenseSlot } from './AdSenseSlot';
 import { ADSENSE_SLOTS } from '../lib/adsense';
 import { getAdCreative } from '../data/adCreatives';
@@ -354,26 +355,30 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex flex-col bg-[#140D09]/95 text-white backdrop-blur-md select-none"
+      className="fixed inset-0 z-50 flex flex-col bg-[#140D09] text-white select-none"
       role="dialog"
       aria-modal="true"
-      aria-label={item.title}
+      aria-label="Status Preview"
     >
-      {/* Compact Bhagwa Saffron Top Bar */}
-      <div className="flex items-center justify-between gap-3 bg-gradient-to-r from-[#C2410C] via-[#EA580C] to-[#F97316] px-4 py-2.5 sm:px-6 shrink-0">
-        <div className="min-w-0">
-          <h2 className="truncate text-sm sm:text-base font-bold tracking-wide text-white">
-            {item.title}
-          </h2>
-          <p className="text-[11px] text-white/85 tabular-nums">
-            {isSticker ? 'Sticker' : isVideo ? 'Video Status' : 'Image Status'} ·{' '}
-            {activeIndex + 1}/{items.length}
-            {canZoom && zoom > 1.01 ? ` · ${zoom.toFixed(1)}x` : ''}
-            {isSaved ? ' · Saved in Gallery' : ''}
-          </p>
+      {/* Permanent Bhagwa Saffron App Name Header Bar — Always Visible on Top */}
+      <div className="flex h-13 items-center justify-between gap-3 bg-gradient-to-r from-[#D9480F] via-[#EA580C] to-[#F97316] px-3 sm:px-5 shrink-0 shadow-sm">
+        <div className="inline-flex min-w-0 items-center gap-2.5">
+          <AppLogo size="sm" variant="on-saffron" />
+          <span className="flex min-w-0 flex-col leading-none">
+            <span className="truncate text-[15px] sm:text-[17px] font-bold tracking-wide text-white leading-tight">
+              Status Saver
+            </span>
+            <span className="text-[10px] font-normal text-white/85 leading-none mt-1 truncate">
+              Powered by VidSaver.in
+            </span>
+          </span>
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
+          <span className="text-[11px] font-bold text-white/90 tabular-nums mr-1">
+            {activeIndex + 1}/{items.length}
+          </span>
+
           {/* Clean Zoom Out / Zoom In controls for Images & Stickers */}
           {canZoom && !adActive && (
             <div className="flex items-center gap-1 mr-0.5">
@@ -382,7 +387,7 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
                 onClick={() => handleZoomStep(-0.5)}
                 disabled={zoom <= MIN_ZOOM}
                 aria-label="Zoom out"
-                className="flex h-9 w-9 items-center justify-center rounded-full bg-white/15 text-white hover:bg-white/25 disabled:opacity-40 transition-colors cursor-pointer"
+                className="flex h-8 w-8 items-center justify-center rounded-full bg-white/15 text-white hover:bg-white/25 disabled:opacity-40 transition-colors cursor-pointer"
               >
                 <ZoomOut className="h-4 w-4" />
               </button>
@@ -391,7 +396,7 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
                 onClick={() => handleZoomStep(0.5)}
                 disabled={zoom >= MAX_ZOOM}
                 aria-label="Zoom in"
-                className="flex h-9 w-9 items-center justify-center rounded-full bg-white/15 text-white hover:bg-white/25 disabled:opacity-40 transition-colors cursor-pointer"
+                className="flex h-8 w-8 items-center justify-center rounded-full bg-white/15 text-white hover:bg-white/25 disabled:opacity-40 transition-colors cursor-pointer"
               >
                 <ZoomIn className="h-4 w-4" />
               </button>
@@ -454,18 +459,21 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
               />
             </div>
           ) : item.isRealVideo ? (
-            <video
-              key={item.id}
-              src={item.previewUrl}
-              controls
-              autoPlay={!adActive}
-              playsInline
-              className="h-full w-full bg-black object-contain"
-            />
+            <div className="flex h-full w-full items-center justify-center bg-black p-2 sm:p-4">
+              <video
+                key={item.id}
+                src={item.previewUrl}
+                controls
+                autoPlay={!adActive}
+                playsInline
+                preload="auto"
+                className="max-h-full max-w-full rounded-lg bg-black object-contain"
+              />
+            </div>
           ) : (
             <div
               onDoubleClick={!isVideo ? handleToggleDoubleTapZoom : undefined}
-              className={`relative h-full w-full overflow-hidden bg-black ${
+              className={`relative flex h-full w-full items-center justify-center overflow-hidden bg-black p-2 sm:p-4 ${
                 !isVideo
                   ? zoom > 1.01
                     ? 'cursor-grab active:cursor-grabbing'
@@ -475,20 +483,19 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
             >
               <img
                 src={item.previewUrl}
-                alt={item.title}
+                alt="WhatsApp Status"
                 draggable={false}
+                decoding="async"
                 referrerPolicy="no-referrer"
                 style={
                   !isVideo
                     ? {
                         transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoom})`,
-                        transition: isDragging ? 'none' : 'transform 180ms ease-out',
+                        transition: isDragging ? 'none' : 'transform 160ms ease-out',
                       }
                     : undefined
                 }
-                className={`h-full w-full object-cover origin-center will-change-transform ${
-                  isVideo && !adActive && !menuOpen && isPlaying ? 'animate-video-motion' : ''
-                }`}
+                className="max-h-full max-w-full object-contain origin-center will-change-transform"
               />
 
               {isVideo && !adActive && (
