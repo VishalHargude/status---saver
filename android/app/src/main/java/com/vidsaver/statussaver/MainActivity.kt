@@ -5,6 +5,7 @@ import android.content.ContentValues
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Point
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
@@ -30,20 +31,21 @@ import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.InputStream
 import java.util.concurrent.Executors
 
 /**
  * Status Saver — Ultra-Fast Native Android Standalone APK
- * - Single-query DocumentsContract cursor scan on background thread (10x-30x faster than DocumentFile)
- * - Disk-cached 360px JPEG thumbnails for both photos & videos (instant 60fps grid scroll)
- * - Fast media streaming with Cache-Control & hardware acceleration
- * - Direct 1-tap SAF permission to WhatsApp .Statuses + MediaStore gallery save + FileProvider share
+ * - Single-cursor DocumentsContract SAF scan on background thread
+ * - Reliable Android 10–15 Video & Photo thumbnails (ParcelFileDescriptor + DocumentsContract thumbnail)
+ * - Full HTTP 206 Partial Content Range streaming for instant <video> preview & playback
+ * - Direct MediaStore gallery save + FileProvider WhatsApp Share/Reshare
  */
 class MainActivity : AppCompatActivity() {
 
     private lateinit var webView: WebView
     private val prefs by lazy { getSharedPreferences("status_saver_prefs", MODE_PRIVATE) }
-    private val ioExecutor = Executors.newFixedThreadPool(2)
+    private val ioExecutor = Executors.newFixedThreadPool(3)
 
     private val appUrl = "https://status-saver-bxgq.vercel.app"
     private val appHost = "status-saver-bxgq.vercel.app"
@@ -83,10 +85,12 @@ class MainActivity : AppCompatActivity() {
             databaseEnabled = true
             mediaPlaybackRequiresUserGesture = false
             allowFileAccess = true
-            cacheMode = WebSettings.LOAD_DEFAULT
+            cacheMode = WebSettings.LOAD_NO_CACHE
             mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
         }
 
+        // Clear any stale cached HTML/JS from older app installs once on launch
+        webView.clearCache(true)
         webView.webChromeClient = WebChromeClient()
         webView.addJavascriptInterface(StatusBridge(), "AndroidStatusBridge")
 
@@ -112,7 +116,7 @@ class MainActivity : AppCompatActivity() {
                 val url = request?.url?.toString() ?: return null
                 return when {
                     url.startsWith(thumbPrefix) -> serveFastThumbnail(url)
-                    url.startsWith(mediaPrefix) -> serveFullMedia(url)
+                    url.startsWith(mediaPrefix) -> serveFullMedia(url, request.requestHeaders)
                     else -> null
                 }
             }
@@ -181,7 +185,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * Ultra-fast single-cursor SAF scan (replaces slow DocumentFile.listFiles()).
+     * Ultra-fast single-cursor SAF scan.
      */
     private fun queryStatusesFast(): String {
         val saved = prefs.getString(KEY_TREE_URI, null) ?: return "[]"
@@ -261,20 +265,20 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * Generates and disk-caches tiny (~15KB) 360px JPEG thumbnails for instant 60fps grid scrolling.
+     * Generates and disk-caches fast (~15KB) 360px JPEG thumbnails for BOTH photos & videos.
+     * Uses ParcelFileDescriptor + DocumentsContract.getDocumentThumbnail for 100% Android 10–15 SAF reliability.
      */
-    private fun serveFastThumbnail(url: String): WebResourceResponse? {
+    private fun serveFastThumbnail(url: String): WebResourceResponse {
+        val headers = mapOf(
+            "Access-Control-Allow-Origin" to "*",
+            "Cache-Control" to "public, max-age=86400"
+        )
         return try {
             val encoded = url.removePrefix(thumbPrefix)
             val fileUri = Uri.parse(Uri.decode(encoded))
-            val thumbDir = File(cacheDir, "status_thumbs").apply { mkdirs() }
+            val thumbDir = File(cacheDir, "status_thumbs_v2").apply { mkdirs() }
             val cacheKey = encoded.hashCode().toString()
             val cacheFile = File(thumbDir, "$cacheKey.jpg")
-
-            val headers = mapOf(
-                "Access-Control-Allow-Origin" to "*",
-                "Cache-Control" to "public, max-age=86400"
-            )
 
             if (cacheFile.exists() && cacheFile.length() > 0) {
                 return WebResourceResponse("image/jpeg", "UTF-8", 200, "OK", headers, FileInputStream(cacheFile))
@@ -282,54 +286,171 @@ class MainActivity : AppCompatActivity() {
 
             val mime = contentResolver.getType(fileUri) ?: guessMimeFromUri(fileUri)
             val bitmap: Bitmap? = if (mime.startsWith("video/")) {
-                val retriever = MediaMetadataRetriever()
-                try {
-                    retriever.setDataSource(this, fileUri)
-                    val frame = retriever.getFrameAtTime(200_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                        ?: retriever.frameAtTime
-                    frame?.let { scaleDown(it, 360) }
-                } catch (_: Exception) {
-                    null
-                } finally {
-                    try {
-                        retriever.release()
-                    } catch (_: Exception) {
-                    }
-                }
+                extractVideoThumbnail(fileUri)
             } else {
-                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                contentResolver.openInputStream(fileUri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
-                val sampleSize = calculateInSampleSize(bounds.outWidth, bounds.outHeight, 360, 480)
-                val opts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
-                contentResolver.openInputStream(fileUri)?.use { BitmapFactory.decodeStream(it, null, opts) }
+                extractImageThumbnail(fileUri)
             }
 
             if (bitmap != null) {
                 FileOutputStream(cacheFile).use { out ->
-                    bitmap.compress(Bitmap.CompressFormat.JPEG, 78, out)
+                    bitmap.compress(Bitmap.CompressFormat.JPEG, 80, out)
                 }
                 bitmap.recycle()
                 return WebResourceResponse("image/jpeg", "UTF-8", 200, "OK", headers, FileInputStream(cacheFile))
             }
 
-            serveFullMedia(mediaPrefix + encoded)
+            // Never return video/mp4 bytes to an <img> thumbnail request; return 404 so UI falls back to <video>
+            if (mime.startsWith("video/")) {
+                WebResourceResponse("text/plain", "UTF-8", 404, "Not Found", headers, ByteArrayInputStream(ByteArray(0)))
+            } else {
+                serveFullMedia(mediaPrefix + encoded, null)
+                    ?: WebResourceResponse("text/plain", "UTF-8", 404, "Not Found", headers, ByteArrayInputStream(ByteArray(0)))
+            }
+        } catch (_: Exception) {
+            WebResourceResponse("text/plain", "UTF-8", 404, "Not Found", headers, ByteArrayInputStream(ByteArray(0)))
+        }
+    }
+
+    private fun extractVideoThumbnail(fileUri: Uri): Bitmap? {
+        // Method 1: MediaMetadataRetriever with ParcelFileDescriptor (most reliable for SAF .Statuses on Android 11–15)
+        val retriever = MediaMetadataRetriever()
+        try {
+            contentResolver.openFileDescriptor(fileUri, "r")?.use { pfd ->
+                retriever.setDataSource(pfd.fileDescriptor)
+                val frame = retriever.getFrameAtTime(500_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                    ?: retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                    ?: retriever.frameAtTime
+                if (frame != null) return scaleDown(frame, 420)
+            }
+        } catch (_: Exception) {
+            // Try Method 2 below
+        } finally {
+            try {
+                retriever.release()
+            } catch (_: Exception) {
+            }
+        }
+
+        // Method 2: Android system DocumentsContract thumbnail provider
+        return try {
+            val sysThumb = DocumentsContract.getDocumentThumbnail(
+                contentResolver,
+                fileUri,
+                Point(360, 480),
+                null
+            )
+            sysThumb?.let { scaleDown(it, 420) }
         } catch (_: Exception) {
             null
         }
     }
 
-    private fun serveFullMedia(url: String): WebResourceResponse? {
+    private fun extractImageThumbnail(fileUri: Uri): Bitmap? {
+        return try {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            contentResolver.openInputStream(fileUri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+            val sampleSize = calculateInSampleSize(bounds.outWidth, bounds.outHeight, 360, 480)
+            val opts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+            contentResolver.openInputStream(fileUri)?.use { BitmapFactory.decodeStream(it, null, opts) }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /**
+     * Full HTTP Byte-Range (206 Partial Content) streaming so <video> preview, playback, and seeking work instantly!
+     */
+    private fun serveFullMedia(
+        url: String,
+        requestHeaders: Map<String, String>?
+    ): WebResourceResponse? {
         return try {
             val fileUri = Uri.parse(Uri.decode(url.removePrefix(mediaPrefix)))
             val mime = contentResolver.getType(fileUri) ?: guessMimeFromUri(fileUri)
-            val stream = contentResolver.openInputStream(fileUri) ?: return null
+            val pfd = contentResolver.openFileDescriptor(fileUri, "r") ?: return null
+            val totalLength = pfd.statSize
+
+            if (totalLength <= 0L) {
+                val stream = FileInputStream(pfd.fileDescriptor)
+                val headers = mapOf(
+                    "Access-Control-Allow-Origin" to "*",
+                    "Accept-Ranges" to "bytes",
+                    "Cache-Control" to "public, max-age=86400"
+                )
+                return WebResourceResponse(mime, "UTF-8", 200, "OK", headers, stream)
+            }
+
+            val rangeHeader = requestHeaders?.entries
+                ?.firstOrNull { it.key.equals("Range", ignoreCase = true) }
+                ?.value
+
+            if (rangeHeader != null && rangeHeader.startsWith("bytes=")) {
+                val rangeSpec = rangeHeader.removePrefix("bytes=").substringBefore(",")
+                val parts = rangeSpec.split("-")
+                val start = parts.getOrNull(0)?.toLongOrNull() ?: 0L
+                val rawEnd = parts.getOrNull(1)?.toLongOrNull()
+                val end = (rawEnd ?: (totalLength - 1L)).coerceAtMost(totalLength - 1L)
+                val chunkLength = (end - start + 1L).coerceAtLeast(1L)
+
+                val fis = FileInputStream(pfd.fileDescriptor)
+                if (start > 0L) {
+                    fis.channel.position(start)
+                }
+                val boundedStream = BoundedFileInputStream(fis, pfd, chunkLength)
+
+                val headers = mapOf(
+                    "Access-Control-Allow-Origin" to "*",
+                    "Accept-Ranges" to "bytes",
+                    "Content-Range" to "bytes $start-$end/$totalLength",
+                    "Content-Length" to chunkLength.toString(),
+                    "Cache-Control" to "public, max-age=86400"
+                )
+                return WebResourceResponse(mime, "UTF-8", 206, "Partial Content", headers, boundedStream)
+            }
+
+            val fis = FileInputStream(pfd.fileDescriptor)
+            val boundedStream = BoundedFileInputStream(fis, pfd, totalLength)
             val headers = mapOf(
                 "Access-Control-Allow-Origin" to "*",
+                "Accept-Ranges" to "bytes",
+                "Content-Length" to totalLength.toString(),
                 "Cache-Control" to "public, max-age=86400"
             )
-            WebResourceResponse(mime, "UTF-8", 200, "OK", headers, stream)
+            WebResourceResponse(mime, "UTF-8", 200, "OK", headers, boundedStream)
         } catch (_: Exception) {
             null
+        }
+    }
+
+    private class BoundedFileInputStream(
+        private val inner: FileInputStream,
+        private val pfd: android.os.ParcelFileDescriptor,
+        private var remaining: Long
+    ) : InputStream() {
+        override fun read(): Int {
+            if (remaining <= 0L) return -1
+            val b = inner.read()
+            if (b != -1) remaining -= 1L
+            return b
+        }
+
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            if (remaining <= 0L) return -1
+            val toRead = minOf(len.toLong(), remaining).toInt()
+            val count = inner.read(b, off, toRead)
+            if (count > 0) remaining -= count.toLong()
+            return count
+        }
+
+        override fun close() {
+            try {
+                inner.close()
+            } finally {
+                try {
+                    pfd.close()
+                } catch (_: Exception) {
+                }
+            }
         }
     }
 

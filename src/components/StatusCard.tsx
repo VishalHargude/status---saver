@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { Check, Image as ImageIcon, Play, Plus } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { Check, Film, Image as ImageIcon, Play, Plus } from 'lucide-react';
 import { StatusItem } from '../types';
 
 interface StatusCardProps {
@@ -16,6 +16,11 @@ const StatusCardInner: React.FC<StatusCardProps> = ({
   const [imgError, setImgError] = useState(false);
   const isSticker = item.kind === 'sticker';
   const isVideo = item.kind === 'video';
+
+  useEffect(() => {
+    setImgError(false);
+  }, [item.id, item.thumbUrl, item.previewUrl]);
+
   const gridImageSrc = item.thumbUrl || (!item.isRealVideo ? item.previewUrl : undefined);
 
   return (
@@ -40,7 +45,7 @@ const StatusCardInner: React.FC<StatusCardProps> = ({
         {gridImageSrc && !imgError ? (
           <img
             src={gridImageSrc}
-            alt={isVideo ? 'Video status' : isSticker ? 'Sticker' : 'Image status'}
+            alt=""
             referrerPolicy="no-referrer"
             loading="lazy"
             decoding="async"
@@ -55,19 +60,23 @@ const StatusCardInner: React.FC<StatusCardProps> = ({
             muted
             playsInline
             preload="metadata"
-            className="h-full w-full object-cover"
+            className="h-full w-full bg-[#1C1410] object-cover"
           />
         ) : (
           <div className="flex h-full w-full items-center justify-center bg-gradient-to-br from-[#FFF1E6] to-[#FFE0C7]">
-            <ImageIcon className="h-6 w-6 text-[#EA580C]" />
+            {isVideo ? (
+              <Film className="h-6 w-6 text-[#EA580C]" />
+            ) : (
+              <ImageIcon className="h-6 w-6 text-[#EA580C]" />
+            )}
           </div>
         )}
 
-        {/* Clean Video play badge (no filename or dark overlay clutter) */}
+        {/* Clean Video play badge (zero filename or dark shadow clutter) */}
         {isVideo && (
           <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-            <span className="flex h-9 w-9 items-center justify-center rounded-full bg-[radial-gradient(circle_at_35%_30%,#FFA452_0%,#EA580C_70%,#C2410C_100%)] text-white shadow-[inset_0_1.5px_2px_rgba(255,255,255,0.45),inset_0_-1.5px_3px_rgba(124,45,18,0.45)]">
-              <Play className="h-3.5 w-3.5 fill-current translate-x-0.5" />
+            <span className="flex h-10 w-10 items-center justify-center rounded-full bg-[radial-gradient(circle_at_35%_30%,#FFA452_0%,#EA580C_70%,#C2410C_100%)] text-white shadow-[inset_0_1.5px_2px_rgba(255,255,255,0.45),inset_0_-1.5px_3px_rgba(124,45,18,0.45)]">
+              <Play className="h-4 w-4 fill-current translate-x-0.5" />
             </span>
           </div>
         )}
@@ -82,7 +91,7 @@ const StatusCardInner: React.FC<StatusCardProps> = ({
           </span>
         )}
 
-        {/* Clean corner (+) button — zero filenames over image/video */}
+        {/* Clean corner (+) button — zero filenames anywhere */}
         <button
           type="button"
           onClick={(e) => {

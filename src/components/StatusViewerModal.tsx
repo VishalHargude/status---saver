@@ -448,7 +448,7 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
             >
               <img
                 src={item.previewUrl}
-                alt={item.title}
+                alt=""
                 draggable={false}
                 referrerPolicy="no-referrer"
                 style={{
@@ -463,6 +463,7 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
               <video
                 key={item.id}
                 src={item.previewUrl}
+                poster={item.thumbUrl}
                 controls
                 autoPlay={!adActive}
                 playsInline
