@@ -1,0 +1,10 @@
+<resources>
+    <style name="Theme.StatusSaver" parent="Theme.MaterialComponents.Light.NoActionBar">
+        <item name="colorPrimary">@color/saffron_primary</item>
+        <item name="colorPrimaryVariant">@color/saffron_dark</item>
+        <item name="colorOnPrimary">@color/white</item>
+        <item name="android:statusBarColor">@color/saffron_primary</item>
+        <item name="android:navigationBarColor">@color/surface_bg</item>
+        <item name="android:windowBackground">@color/saffron_primary</item>
+    </style>
+</resources>

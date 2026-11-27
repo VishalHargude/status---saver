@@ -21,6 +21,13 @@ declare global {
       requestFolderPermission?: () => void;
       refreshStatuses?: () => void;
       hasFolderPermission?: () => boolean;
+      saveStatusToGallery?: (virtualUrl: string, filename: string, mimeType: string) => boolean;
+      shareStatus?: (
+        virtualUrl: string,
+        filename: string,
+        mimeType: string,
+        whatsappOnly: boolean
+      ) => boolean;
     };
   }
   interface FileSystemDirectoryHandle {
@@ -264,6 +271,16 @@ export async function resolveItemBlob(item: StatusItem): Promise<Blob> {
 export async function saveItemToGallery(
   item: StatusItem
 ): Promise<{ blob: Blob; filename: string }> {
+  const nativeSaver =
+    typeof window !== 'undefined' ? window.AndroidStatusBridge?.saveStatusToGallery : undefined;
+  if (typeof nativeSaver === 'function') {
+    const filename = buildGalleryFilename(item, item.mimeType);
+    const saved = nativeSaver(item.previewUrl, filename, item.mimeType);
+    if (saved) {
+      return { blob: new Blob([], { type: item.mimeType }), filename };
+    }
+  }
+
   const blob = await resolveItemBlob(item);
   const filename = buildGalleryFilename(item, blob.type);
 
@@ -284,6 +301,19 @@ export async function shareItemMedia(
   item: StatusItem,
   mode: 'share' | 'reshare'
 ): Promise<'shared' | 'fallback'> {
+  const nativeSharer =
+    typeof window !== 'undefined' ? window.AndroidStatusBridge?.shareStatus : undefined;
+  if (typeof nativeSharer === 'function') {
+    const filename = buildGalleryFilename(item, item.mimeType);
+    const shared = nativeSharer(
+      item.previewUrl,
+      filename,
+      item.mimeType,
+      mode === 'reshare'
+    );
+    if (shared) return 'shared';
+  }
+
   const blob = await resolveItemBlob(item);
   const filename = buildGalleryFilename(item, blob.type);
   const file = new File([blob], filename, { type: blob.type || item.mimeType });

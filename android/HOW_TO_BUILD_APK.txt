@@ -1,0 +1,16 @@
+# Status Saver — Native Android APK Build Guide (0 Rupees / 100% Free)
+
+1. Install **Android Studio** (Free) on Windows/Mac: https://developer.android.com/studio
+2. Open Android Studio -> Click **Open** -> Select this `android` folder.
+3. Wait 1–2 minutes for Gradle Sync to complete automatically.
+4. Click top menu: **Build -> Build Bundle(s) / APK(s) -> Build APK(s)**.
+   - For Play Store / Indus Appstore Release APK: **Build -> Generate Signed App Bundle / APK -> APK -> Create New Keystore**.
+5. Your standalone APK will be generated at:
+   `android/app/build/outputs/apk/debug/app-debug.apk`
+   (or `release/app-release.apk` for signed release).
+
+Install this APK directly on any Android phone:
+- Zero Chrome browser / zero URL bar
+- 1-tap Allow WhatsApp `.Statuses` permission (works on Android 10–15)
+- Pull down to refresh viewed WhatsApp statuses instantly
+- Direct Phone Gallery save + 1-tap Share / WhatsApp Reshare
