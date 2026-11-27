@@ -3,28 +3,34 @@ import {
   Check,
   ExternalLink,
   Film,
+  FolderOpen,
   Image as ImageIcon,
   Info,
+  Loader2,
   LogOut,
   MoreVertical,
   Share2,
+  ShieldCheck,
   Smile,
   WifiOff,
 } from 'lucide-react';
 import { StatusItem, TabKey } from './types';
-import { STATUS_IMAGES, STATUS_STICKERS, STATUS_VIDEOS } from './data/sampleStatuses';
 import {
   getAllSavedStatuses,
   getWhatsAppFolderHandle,
   putSavedStatus,
+  saveWhatsAppFolderHandle,
 } from './lib/vaultDb';
 import {
   NativeWhatsAppStatusPayload,
   normalizeNativeStatuses,
+  pickWhatsAppStatusesFolder,
   readNativeAndroidStatuses,
   saveItemToGallery,
+  scanFolderFileList,
   scanWhatsAppStatusesFolder,
   shareItemMedia,
+  supportsAutoFolderAccess,
   verifyReadPermission,
 } from './lib/gallerySaver';
 import { AppLogo } from './components/AppLogo';
@@ -33,12 +39,14 @@ import { StatusCard } from './components/StatusCard';
 import { StatusViewerModal } from './components/StatusViewerModal';
 import { AboutUsModal } from './components/AboutUsModal';
 import { ExitAdModal } from './components/ExitAdModal';
-import { RevisitAdModal } from './components/RevisitAdModal';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { AdSenseSlot } from './components/AdSenseSlot';
 import { ADSENSE_SLOTS, ensureAdSenseScriptLoaded } from './lib/adsense';
 import { getAdCreative } from './data/adCreatives';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
+
+const PULL_THRESHOLD = 68;
+const MAX_PULL_DISTANCE = 110;
 
 export default function App() {
   const [showSplash, setShowSplash] = useState(true);
@@ -57,13 +65,20 @@ export default function App() {
   const [savedItems, setSavedItems] = useState<StatusItem[]>([]);
   const [viewedStatuses, setViewedStatuses] = useState<StatusItem[]>([]);
   const [waFolderHandle, setWaFolderHandle] = useState<FileSystemDirectoryHandle | null>(null);
+  const [hasPermission, setHasPermission] = useState(false);
+  const [showPermissionPrompt, setShowPermissionPrompt] = useState(false);
   const [savingId, setSavingId] = useState<string | null>(null);
   const [viewerIndex, setViewerIndex] = useState<number | null>(null);
+
+  // Pull-to-refresh gesture state
+  const [pullDistance, setPullDistance] = useState(0);
+  const [isRefreshing, setIsRefreshing] = useState(false);
+  const touchStartYRef = useRef<number | null>(null);
+  const isPullingRef = useRef(false);
 
   const [menuOpen, setMenuOpen] = useState(false);
   const [showAbout, setShowAbout] = useState(false);
   const [showExitModal, setShowExitModal] = useState(false);
-  const [showRevisitAd, setShowRevisitAd] = useState(false);
   const [exitedScreen, setExitedScreen] = useState(false);
   const [adSeed, setAdSeed] = useState<number>(0);
 
@@ -73,8 +88,8 @@ export default function App() {
 
   const [toast, setToast] = useState<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
-  const hiddenAtRef = useRef<number | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const lastLiveSignatureRef = useRef<string>('');
   const isOnline = useOnlineStatus();
 
@@ -94,30 +109,48 @@ export default function App() {
   const syncFromHandle = useCallback(
     async (handle: FileSystemDirectoryHandle, interactive = false) => {
       const allowed = await verifyReadPermission(handle, interactive);
-      if (!allowed) return;
+      if (!allowed) return false;
+      setHasPermission(true);
+      setShowPermissionPrompt(false);
       const scanned = await scanWhatsAppStatusesFolder(handle);
       applyLiveStatuses(scanned);
+      return true;
     },
     [applyLiveStatuses]
   );
 
   const syncRealtimeStatuses = useCallback(
-    async (handle: FileSystemDirectoryHandle | null) => {
-      // 1. Native Android APK bridge (instant real-time .Statuses reader)
-      const nativeStatuses = readNativeAndroidStatuses();
-      if (nativeStatuses !== null) {
-        applyLiveStatuses(nativeStatuses);
-        return;
+    async (handle: FileSystemDirectoryHandle | null, interactive = false) => {
+      // 1. Native Android APK bridge (instant real-time .Statuses SAF reader)
+      const bridge = typeof window !== 'undefined' ? window.AndroidStatusBridge : undefined;
+      if (bridge) {
+        if (typeof bridge.refreshStatuses === 'function') {
+          bridge.refreshStatuses();
+        }
+        const nativeAllowed =
+          typeof bridge.hasFolderPermission === 'function'
+            ? bridge.hasFolderPermission()
+            : true;
+        setHasPermission(nativeAllowed);
+        const nativeStatuses = readNativeAndroidStatuses();
+        if (nativeStatuses !== null) {
+          applyLiveStatuses(nativeStatuses);
+          if (nativeAllowed) setShowPermissionPrompt(false);
+          return nativeAllowed;
+        }
       }
+
       // 2. Previously granted File System directory handle
       if (handle) {
-        await syncFromHandle(handle, false);
+        return await syncFromHandle(handle, interactive);
       }
+
+      return false;
     },
     [applyLiveStatuses, syncFromHandle]
   );
 
-  // Hydrate saved statuses + automatic real-time WhatsApp .Statuses source
+  // Hydrate saved statuses + check WhatsApp .Statuses folder permission on launch
   useEffect(() => {
     let active = true;
     (async () => {
@@ -130,7 +163,11 @@ export default function App() {
       if (savedHandle) {
         setWaFolderHandle(savedHandle);
       }
-      await syncRealtimeStatuses(savedHandle);
+      const synced = await syncRealtimeStatuses(savedHandle, false);
+      if (!active) return;
+      if (!synced) {
+        setShowPermissionPrompt(true);
+      }
     })();
     ensureAdSenseScriptLoaded();
     return () => {
@@ -138,44 +175,23 @@ export default function App() {
     };
   }, [syncRealtimeStatuses]);
 
-  // Detect app revisit on reopen -> show full-page App Open Ad with "Continue to app"
-  useEffect(() => {
-    try {
-      const hasVisitedBefore = localStorage.getItem('status_saver_visited_v1') === '1';
-      if (hasVisitedBefore) {
-        setShowRevisitAd(true);
-      } else {
-        localStorage.setItem('status_saver_visited_v1', '1');
-      }
-    } catch {
-      // ignore storage restrictions
-    }
-  }, []);
-
   // Real-time background listener: syncs immediately on WhatsApp return, native push event, & every 2s
   useEffect(() => {
     const refreshLiveStatuses = () => {
-      if (document.visibilityState === 'hidden') {
-        hiddenAtRef.current = Date.now();
-        return;
-      }
       if (document.visibilityState === 'visible') {
-        if (hiddenAtRef.current && Date.now() - hiddenAtRef.current >= 5000) {
-          rotateScreenAds();
-          setShowRevisitAd(true);
-        }
-        hiddenAtRef.current = null;
         getAllSavedStatuses().then((items) => setSavedItems(items));
-        void syncRealtimeStatuses(waFolderHandle);
+        void syncRealtimeStatuses(waFolderHandle, false);
       }
     };
 
     const handleNativePush = (event: Event) => {
       const custom = event as CustomEvent<NativeWhatsAppStatusPayload[]>;
+      setHasPermission(true);
+      setShowPermissionPrompt(false);
       if (Array.isArray(custom.detail)) {
         applyLiveStatuses(normalizeNativeStatuses(custom.detail));
       } else {
-        void syncRealtimeStatuses(waFolderHandle);
+        void syncRealtimeStatuses(waFolderHandle, false);
       }
     };
 
@@ -186,7 +202,7 @@ export default function App() {
 
     const poll = window.setInterval(() => {
       if (document.visibilityState === 'visible') {
-        void syncRealtimeStatuses(waFolderHandle);
+        void syncRealtimeStatuses(waFolderHandle, false);
       }
     }, 2000);
 
@@ -197,7 +213,7 @@ export default function App() {
       window.removeEventListener('whatsapp-statuses-updated', handleNativePush);
       window.clearInterval(poll);
     };
-  }, [waFolderHandle, syncRealtimeStatuses, applyLiveStatuses, rotateScreenAds]);
+  }, [waFolderHandle, syncRealtimeStatuses, applyLiveStatuses]);
 
   // Track responsive grid columns so inline ads appear strictly after every 2 rows
   useEffect(() => {
@@ -219,7 +235,7 @@ export default function App() {
     };
     window.addEventListener('popstate', handlePopState);
     return () => window.removeEventListener('popstate', handlePopState);
-  }, []);
+  }, [rotateScreenAds]);
 
   // Close 3-dots dropdown on outside click
   useEffect(() => {
@@ -233,25 +249,144 @@ export default function App() {
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, [menuOpen]);
 
+  const handleRequestFolderPermission = useCallback(async () => {
+    setMenuOpen(false);
+
+    // 1. Native Android APK SAF permission (direct Android/media/com.whatsapp/WhatsApp/Media/.Statuses)
+    const bridge = typeof window !== 'undefined' ? window.AndroidStatusBridge : undefined;
+    if (bridge && typeof bridge.requestFolderPermission === 'function') {
+      setShowPermissionPrompt(false);
+      bridge.requestFolderPermission();
+      return;
+    }
+
+    // 2. If a directory handle was already stored, re-request read permission in 1 tap
+    if (waFolderHandle) {
+      const synced = await syncFromHandle(waFolderHandle, true);
+      if (synced) {
+        showToast('WhatsApp statuses updated!');
+        return;
+      }
+    }
+
+    // 3. File System Directory Picker where supported
+    if (supportsAutoFolderAccess()) {
+      const picked = await pickWhatsAppStatusesFolder();
+      if (picked) {
+        setWaFolderHandle(picked);
+        setHasPermission(true);
+        setShowPermissionPrompt(false);
+        await saveWhatsAppFolderHandle(picked);
+        const scanned = await scanWhatsAppStatusesFolder(picked);
+        applyLiveStatuses(scanned);
+        showToast(
+          scanned.length > 0
+            ? `${scanned.length} WhatsApp statuses loaded!`
+            : 'Folder connected — pull down to refresh after viewing statuses.'
+        );
+        return;
+      }
+    }
+
+    // 4. Mobile browser fallback multi-file picker
+    setShowPermissionPrompt(false);
+    fileInputRef.current?.click();
+  }, [waFolderHandle, syncFromHandle, applyLiveStatuses, showToast]);
+
+  const handlePullRefresh = useCallback(async () => {
+    if (isRefreshing) return;
+    setIsRefreshing(true);
+    try {
+      const synced = await syncRealtimeStatuses(waFolderHandle, true);
+      if (synced) {
+        showToast('WhatsApp statuses refreshed!');
+      } else {
+        await handleRequestFolderPermission();
+      }
+    } finally {
+      window.setTimeout(() => {
+        setIsRefreshing(false);
+        setPullDistance(0);
+      }, 450);
+    }
+  }, [isRefreshing, syncRealtimeStatuses, waFolderHandle, showToast, handleRequestFolderPermission]);
+
+  const handleTouchStart = useCallback(
+    (e: React.TouchEvent<HTMLDivElement>) => {
+      if (viewerIndex !== null || showAbout || showExitModal || showPermissionPrompt) return;
+      if (window.scrollY <= 2 && e.touches.length === 1) {
+        touchStartYRef.current = e.touches[0].clientY;
+        isPullingRef.current = true;
+      }
+    },
+    [viewerIndex, showAbout, showExitModal, showPermissionPrompt]
+  );
+
+  const handleTouchMove = useCallback(
+    (e: React.TouchEvent<HTMLDivElement>) => {
+      if (!isPullingRef.current || touchStartYRef.current === null || isRefreshing) return;
+      const deltaY = e.touches[0].clientY - touchStartYRef.current;
+      if (deltaY > 6 && window.scrollY <= 2) {
+        const damped = Math.min(MAX_PULL_DISTANCE, deltaY * 0.55);
+        setPullDistance(damped);
+      } else if (deltaY <= 0) {
+        setPullDistance(0);
+      }
+    },
+    [isRefreshing]
+  );
+
+  const handleTouchEnd = useCallback(() => {
+    if (!isPullingRef.current) return;
+    isPullingRef.current = false;
+    touchStartYRef.current = null;
+    if (pullDistance >= PULL_THRESHOLD) {
+      setPullDistance(PULL_THRESHOLD);
+      void handlePullRefresh();
+    } else {
+      setPullDistance(0);
+    }
+  }, [pullDistance, handlePullRefresh]);
+
+  const handleFilesSelected = useCallback(
+    (e: React.ChangeEvent<HTMLInputElement>) => {
+      const files = e.target.files;
+      if (!files || files.length === 0) return;
+      const scanned = scanFolderFileList(files);
+      if (scanned.length === 0) {
+        showToast('No status images, videos, or stickers found.');
+      } else {
+        setHasPermission(true);
+        setViewedStatuses((prev) => {
+          const map = new Map<string, StatusItem>();
+          for (const item of scanned) map.set(item.id, item);
+          for (const item of prev) {
+            if (!map.has(item.id)) map.set(item.id, item);
+          }
+          const merged = Array.from(map.values()).sort((a, b) => b.createdAt - a.createdAt);
+          lastLiveSignatureRef.current = merged.map((i) => `${i.id}:${i.createdAt}`).join('|');
+          return merged;
+        });
+        showToast(`${scanned.length} WhatsApp statuses loaded!`);
+      }
+      e.target.value = '';
+    },
+    [showToast]
+  );
+
   const savedIdSet = useMemo(() => new Set(savedItems.map((item) => item.id)), [savedItems]);
 
+  // Only show real WhatsApp statuses (no default/fake demo images, videos, or stickers)
   const activeItems = useMemo(() => {
-    const liveImages = viewedStatuses.filter((i) => i.kind === 'image');
-    const liveVideos = viewedStatuses.filter((i) => i.kind === 'video');
-    const liveStickers = viewedStatuses.filter((i) => i.kind === 'sticker');
-    const hasLinkedFolder = waFolderHandle !== null || viewedStatuses.length > 0;
-
     switch (activeTab) {
       case 'images':
-        return hasLinkedFolder && liveImages.length > 0 ? liveImages : [...liveImages, ...STATUS_IMAGES];
+        return viewedStatuses.filter((i) => i.kind === 'image');
       case 'videos':
-        return hasLinkedFolder && liveVideos.length > 0 ? liveVideos : [...liveVideos, ...STATUS_VIDEOS];
+        return viewedStatuses.filter((i) => i.kind === 'video');
       case 'stickers':
-        return hasLinkedFolder && liveStickers.length > 0
-          ? liveStickers
-          : [...liveStickers, ...STATUS_STICKERS];
+        return viewedStatuses.filter((i) => i.kind === 'sticker');
     }
-  }, [activeTab, viewedStatuses, waFolderHandle]);
+  }, [activeTab, viewedStatuses]);
 
   const itemChunks = useMemo(() => {
     const twoRowSize = gridCols * 2;
@@ -378,7 +513,6 @@ export default function App() {
           onClick={() => {
             setExitedScreen(false);
             rotateScreenAds();
-            setShowRevisitAd(true);
             window.history.pushState({ statusSaverGuard: true }, '');
           }}
           className="mt-6 min-h-[44px] px-6 rounded-xl bg-white text-[#C2410C] text-sm font-bold hover:bg-[#FFF7ED] transition-colors cursor-pointer shadow-lg"
@@ -390,7 +524,22 @@ export default function App() {
   }
 
   return (
-    <div className="min-h-screen flex flex-col bg-[#FFF8F3] text-[#1C1410]">
+    <div
+      className="min-h-screen flex flex-col bg-[#FFF8F3] text-[#1C1410]"
+      onTouchStart={handleTouchStart}
+      onTouchMove={handleTouchMove}
+      onTouchEnd={handleTouchEnd}
+    >
+      {/* Hidden multi-file picker for loading WhatsApp status media on mobile */}
+      <input
+        ref={fileInputRef}
+        type="file"
+        multiple
+        accept="image/*,video/*,.webp"
+        onChange={handleFilesSelected}
+        className="hidden"
+      />
+
       {/* Bhagwa Launch Splash with WhatsApp Status Logo */}
       {showSplash && <LaunchSplash onComplete={() => setShowSplash(false)} />}
 
@@ -461,8 +610,18 @@ export default function App() {
               {menuOpen && (
                 <div
                   role="menu"
-                  className="absolute right-0 mt-1.5 w-48 overflow-hidden rounded-2xl bg-white text-[#1C1410] shadow-xl border border-[#F5DFCE] py-1.5 z-40"
+                  className="absolute right-0 mt-1.5 w-52 overflow-hidden rounded-2xl bg-white text-[#1C1410] shadow-xl border border-[#F5DFCE] py-1.5 z-40"
                 >
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={handleRequestFolderPermission}
+                    className="flex w-full items-center gap-2.5 px-4 py-2.5 text-left text-sm font-semibold hover:bg-[#FFF5EC] transition-colors cursor-pointer"
+                  >
+                    <FolderOpen className="h-4 w-4 text-[#EA580C]" />
+                    <span>Folder Permission</span>
+                  </button>
+
                   <button
                     type="button"
                     role="menuitem"
@@ -537,78 +696,140 @@ export default function App() {
         </div>
       </div>
 
-      {/* Main Tight Gallery Grid with Full-Width Ad Strip after every 2 rows */}
-      <main className="mx-auto w-full max-w-6xl flex-1 px-1.5 sm:px-3 py-2 sm:py-3 pb-16">
-        <div className="space-y-1.5">
-          {itemChunks.map((chunk, chunkIdx) => {
-            const showInlineAd =
-              chunk.items.length > gridCols || chunkIdx < itemChunks.length - 1;
-            const inlineAd = getAdCreative(adSeed + chunkIdx + 1);
-
-            return (
-              <React.Fragment key={`${activeTab}_chunk_${chunkIdx}`}>
-                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-1 sm:gap-1.5">
-                  {chunk.items.map((item, offset) => (
-                    <StatusCard
-                      key={item.id}
-                      item={item}
-                      isSaved={savedIdSet.has(item.id)}
-                      onOpen={() => {
-                        rotateScreenAds();
-                        setViewerIndex(chunk.startIndex + offset);
-                      }}
-                    />
-                  ))}
-                </div>
-
-                {/* Full-width Inline Ad Strip after every 2 lines — refreshes on screen change */}
-                {showInlineAd && (
-                  <div className="overflow-hidden rounded-lg border border-[#F5D4BC] bg-white">
-                    <AdSenseSlot
-                      slotId={ADSENSE_SLOTS.infeed}
-                      refreshKey={`infeed_${activeTab}_${chunkIdx}_${adSeed}`}
-                      format="horizontal"
-                      minHeightClass="min-h-[52px]"
-                      fallback={
-                        <a
-                          href={inlineAd.url}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="flex min-h-[52px] items-center justify-between gap-3 px-3 sm:px-4 py-1.5 hover:bg-[#FFF9F4] transition-colors"
-                        >
-                          <div className="flex items-center gap-2.5 min-w-0">
-                            <img
-                              src="/assets/aistudio/Vidsaver_logo_c04caae7.JPG"
-                              alt="VidSaver"
-                              referrerPolicy="no-referrer"
-                              className="h-7 w-auto shrink-0 object-contain"
-                            />
-                            <div className="min-w-0">
-                              <div className="flex items-center gap-1.5 text-xs font-bold text-[#1C1410] truncate">
-                                <span className="truncate">{inlineAd.headline}</span>
-                                <span className="text-[10px] font-semibold text-[#C2410C] shrink-0">
-                                  · Ad
-                                </span>
-                              </div>
-                              <p className="text-[11px] text-[#6B5446] truncate">
-                                {inlineAd.subtitle}
-                              </p>
-                            </div>
-                          </div>
-
-                          <span className="inline-flex items-center gap-1 min-h-[30px] px-3 rounded-lg bg-[#EA580C] text-white text-xs font-bold whitespace-nowrap shrink-0">
-                            <span>{inlineAd.cta}</span>
-                            <ExternalLink className="h-3 w-3" />
-                          </span>
-                        </a>
-                      }
-                    />
-                  </div>
-                )}
-              </React.Fragment>
-            );
-          })}
+      {/* Pull-to-Refresh Indicator (Swipe Down to Sync Viewed WhatsApp Statuses) */}
+      {(pullDistance > 0 || isRefreshing) && (
+        <div
+          className="flex items-center justify-center overflow-hidden transition-[height] duration-150"
+          style={{ height: `${isRefreshing ? 54 : Math.round(pullDistance * 0.7)}px` }}
+        >
+          <div className="flex items-center gap-2 rounded-full bg-white px-3.5 py-1.5 text-xs font-bold text-[#EA580C] shadow-md border border-[#F5D4BC]">
+            <Loader2
+              className={`h-4 w-4 ${isRefreshing ? 'animate-spin' : ''}`}
+              style={
+                !isRefreshing
+                  ? { transform: `rotate(${Math.round(pullDistance * 3.5)}deg)` }
+                  : undefined
+              }
+            />
+            <span>
+              {isRefreshing
+                ? 'Loading WhatsApp statuses...'
+                : pullDistance >= PULL_THRESHOLD
+                  ? 'Release to load statuses'
+                  : 'Pull down to refresh'}
+            </span>
+          </div>
         </div>
+      )}
+
+      {/* Main Gallery Grid or Clean Empty State to Load Real WhatsApp Statuses */}
+      <main className="mx-auto w-full max-w-6xl flex-1 px-1.5 sm:px-3 py-2 sm:py-3 pb-16">
+        {activeItems.length === 0 ? (
+          <div className="mx-auto mt-8 sm:mt-14 max-w-md rounded-3xl border border-[#F5D4BC] bg-white p-6 text-center shadow-xs">
+            <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-[#FFF3E8] text-[#EA580C]">
+              <FolderOpen className="h-7 w-7" />
+            </div>
+
+            <h2 className="mt-4 text-lg font-bold text-[#1C1410]">
+              {hasPermission
+                ? 'Pull Down to Load New Statuses'
+                : 'Allow WhatsApp Folder Access'}
+            </h2>
+
+            <p className="mt-2 text-xs sm:text-sm leading-relaxed text-[#6B5446]">
+              {hasPermission
+                ? 'View any status in WhatsApp, then swipe down from top of screen to see it here instantly.'
+                : 'Grant one-time permission to your WhatsApp .Statuses folder so viewed photos, videos, and stickers load automatically.'}
+            </p>
+
+            <div className="mt-4 rounded-xl bg-[#FFF8F3] border border-[#F5E6DA] px-3 py-2.5 text-left text-[11px] sm:text-xs text-[#5C4A3F] space-y-1">
+              <p className="font-bold text-[#C2410C]">WhatsApp Folder Path:</p>
+              <p className="break-all font-medium">
+                Android → media → com.whatsapp → WhatsApp → Media → .Statuses
+              </p>
+            </div>
+
+            <button
+              type="button"
+              onClick={handleRequestFolderPermission}
+              className="mt-5 inline-flex w-full items-center justify-center gap-2 min-h-[46px] rounded-xl bg-gradient-to-r from-[#EA580C] to-[#F97316] px-5 text-sm font-bold text-white shadow-sm hover:brightness-105 active:scale-[0.99] transition-all cursor-pointer"
+            >
+              <ShieldCheck className="h-4 w-4 shrink-0" />
+              <span>Allow Folder Permission</span>
+            </button>
+          </div>
+        ) : (
+          <div className="space-y-1.5">
+            {itemChunks.map((chunk, chunkIdx) => {
+              const showInlineAd =
+                chunk.items.length > gridCols || chunkIdx < itemChunks.length - 1;
+              const inlineAd = getAdCreative(adSeed + chunkIdx + 1);
+
+              return (
+                <React.Fragment key={`${activeTab}_chunk_${chunkIdx}`}>
+                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-1 sm:gap-1.5">
+                    {chunk.items.map((item, offset) => (
+                      <StatusCard
+                        key={item.id}
+                        item={item}
+                        isSaved={savedIdSet.has(item.id)}
+                        onOpen={() => {
+                          rotateScreenAds();
+                          setViewerIndex(chunk.startIndex + offset);
+                        }}
+                      />
+                    ))}
+                  </div>
+
+                  {/* Full-width Inline Ad Strip after every 2 lines — refreshes on screen change */}
+                  {showInlineAd && (
+                    <div className="overflow-hidden rounded-lg border border-[#F5D4BC] bg-white">
+                      <AdSenseSlot
+                        slotId={ADSENSE_SLOTS.infeed}
+                        refreshKey={`infeed_${activeTab}_${chunkIdx}_${adSeed}`}
+                        format="horizontal"
+                        minHeightClass="min-h-[52px]"
+                        fallback={
+                          <a
+                            href={inlineAd.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="flex min-h-[52px] items-center justify-between gap-3 px-3 sm:px-4 py-1.5 hover:bg-[#FFF9F4] transition-colors"
+                          >
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <img
+                                src="/assets/aistudio/Vidsaver_logo_c04caae7.JPG"
+                                alt="VidSaver"
+                                referrerPolicy="no-referrer"
+                                className="h-7 w-auto shrink-0 object-contain"
+                              />
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-1.5 text-xs font-bold text-[#1C1410] truncate">
+                                  <span className="truncate">{inlineAd.headline}</span>
+                                  <span className="text-[10px] font-semibold text-[#C2410C] shrink-0">
+                                    · Ad
+                                  </span>
+                                </div>
+                                <p className="text-[11px] text-[#6B5446] truncate">
+                                  {inlineAd.subtitle}
+                                </p>
+                              </div>
+                            </div>
+
+                            <span className="inline-flex items-center gap-1 min-h-[30px] px-3 rounded-lg bg-[#EA580C] text-white text-xs font-bold whitespace-nowrap shrink-0">
+                              <span>{inlineAd.cta}</span>
+                              <ExternalLink className="h-3 w-3" />
+                            </span>
+                          </a>
+                        }
+                      />
+                    </div>
+                  )}
+                </React.Fragment>
+              );
+            })}
+          </div>
+        )}
       </main>
 
       {/* Fixed Bottom Banner Ad Strip — refreshes automatically on every screen change */}
@@ -683,6 +904,56 @@ export default function App() {
         </div>
       )}
 
+      {/* One-Time WhatsApp Folder Permission Prompt on First Launch */}
+      {!showSplash && showPermissionPrompt && !hasPermission && viewedStatuses.length === 0 && (
+        <div
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-xs p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="wa-folder-permission-title"
+        >
+          <div className="w-full max-w-sm overflow-hidden rounded-3xl bg-white text-[#1C1410] shadow-2xl border border-[#F5DFCE]">
+            <div className="bg-gradient-to-r from-[#D9480F] via-[#EA580C] to-[#F97316] px-5 py-5 text-white text-center">
+              <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-white/20">
+                <ShieldCheck className="h-6 w-6 text-white" />
+              </div>
+              <h2 id="wa-folder-permission-title" className="mt-3 text-lg font-bold">
+                Allow WhatsApp Folder Access
+              </h2>
+              <p className="mt-1 text-xs text-white/90">
+                Required once to automatically show viewed WhatsApp statuses
+              </p>
+            </div>
+
+            <div className="p-5 space-y-4">
+              <div className="rounded-xl bg-[#FFF8F3] border border-[#F5E6DA] p-3 text-xs text-[#5C4A3F] space-y-1.5">
+                <p className="font-bold text-[#1C1410]">Tap &ldquo;Use this folder&rdquo; on:</p>
+                <p className="break-all font-semibold text-[#C2410C]">
+                  Android → media → com.whatsapp → WhatsApp → Media → .Statuses
+                </p>
+              </div>
+
+              <div className="flex items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setShowPermissionPrompt(false)}
+                  className="flex-1 min-h-[44px] rounded-xl border border-[#E7CFC0] bg-[#FFF8F3] text-[#5C4A3F] text-sm font-bold hover:bg-[#FFEDD5] transition-colors cursor-pointer"
+                >
+                  Later
+                </button>
+                <button
+                  type="button"
+                  onClick={handleRequestFolderPermission}
+                  className="flex-1 min-h-[44px] rounded-xl bg-[#EA580C] text-white text-sm font-bold hover:bg-[#C2410C] transition-colors cursor-pointer"
+                >
+                  Allow
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Fullscreen Viewer + Full-Screen Zoom + Rotating Ads */}
       {viewerIndex !== null && (
         <StatusViewerModal
@@ -716,17 +987,6 @@ export default function App() {
           adSeed={adSeed}
           onStay={handleStayInApp}
           onExit={handleConfirmExit}
-        />
-      )}
-
-      {/* Full-Page App Open / Revisit Ad with "Continue to app" bar at top */}
-      {!showSplash && showRevisitAd && !showExitModal && (
-        <RevisitAdModal
-          adSeed={adSeed}
-          onComplete={() => {
-            setShowRevisitAd(false);
-            rotateScreenAds();
-          }}
         />
       )}
     </div>

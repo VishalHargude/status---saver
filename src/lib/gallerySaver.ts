@@ -18,6 +18,9 @@ declare global {
     }) => Promise<FileSystemDirectoryHandle>;
     AndroidStatusBridge?: {
       getStatusesJson?: () => string;
+      requestFolderPermission?: () => void;
+      refreshStatuses?: () => void;
+      hasFolderPermission?: () => boolean;
     };
   }
   interface FileSystemDirectoryHandle {

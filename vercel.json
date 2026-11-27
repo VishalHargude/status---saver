@@ -4,6 +4,13 @@
   "outputDirectory": "dist",
   "headers": [
     {
+      "source": "/.well-known/assetlinks.json",
+      "headers": [
+        { "key": "Content-Type", "value": "application/json; charset=utf-8" },
+        { "key": "Cache-Control", "value": "public, max-age=0, must-revalidate" }
+      ]
+    },
+    {
       "source": "/manifest.json",
       "headers": [
         { "key": "Content-Type", "value": "application/manifest+json; charset=utf-8" },
@@ -26,7 +33,7 @@
   ],
   "rewrites": [
     {
-      "source": "/((?!assets/|src/assets/|screenshots/|ads\\.txt|manifest\\.json|manifest\\.webmanifest|sw\\.js|registerSW\\.js|workbox-.*|.*\\.(?:png|jpg|jpeg|svg|webp|ico|js|css|json|txt|webmanifest)).*)",
+      "source": "/((?!\\.well-known/|assets/|src/assets/|screenshots/|ads\\.txt|manifest\\.json|manifest\\.webmanifest|sw\\.js|registerSW\\.js|workbox-.*|.*\\.(?:png|jpg|jpeg|svg|webp|ico|js|css|json|txt|webmanifest)).*)",
       "destination": "/index.html"
     }
   ]
