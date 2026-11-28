@@ -1,4 +1,4 @@
-name: Build Android APK
+name: Build Android APK & Play Store AAB
 
 on:
   push:
@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 
 jobs:
-  build-apk:
+  build-android:
     runs-on: ubuntu-latest
 
     steps:
@@ -30,15 +30,90 @@ jobs:
             yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
           fi
 
-      - name: Build Standalone Android APK
+      - name: Prepare Release Signing Keystore
+        id: signing
+        env:
+          SECRET_KEYSTORE_B64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          SECRET_STORE_PASS: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          SECRET_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          SECRET_KEY_PASS: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: |
+          KEYSTORE_FILE="$RUNNER_TEMP/status-saver-release.jks"
+          if [ -n "$SECRET_KEYSTORE_B64" ] && [ -n "$SECRET_STORE_PASS" ]; then
+            echo "$SECRET_KEYSTORE_B64" | base64 -d > "$KEYSTORE_FILE"
+            STORE_PASS="$SECRET_STORE_PASS"
+            KEY_ALIAS="${SECRET_KEY_ALIAS:-statussaver}"
+            KEY_PASS="${SECRET_KEY_PASS:-$SECRET_STORE_PASS}"
+            echo "generated=false" >> "$GITHUB_OUTPUT"
+          else
+            STORE_PASS="$(openssl rand -hex 16)"
+            KEY_PASS="$STORE_PASS"
+            KEY_ALIAS="statussaver"
+            keytool -genkeypair -v \
+              -keystore "$KEYSTORE_FILE" \
+              -storetype PKCS12 \
+              -alias "$KEY_ALIAS" \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -storepass "$STORE_PASS" \
+              -keypass "$KEY_PASS" \
+              -dname "CN=Status Saver, OU=VidSaver, O=VidSaver.in, L=Pune, ST=Maharashtra, C=IN" > /dev/null 2>&1
+
+            mkdir -p "$RUNNER_TEMP/signing-bundle"
+            cp "$KEYSTORE_FILE" "$RUNNER_TEMP/signing-bundle/status-saver-release.jks"
+            B64_CONTENT="$(base64 -w 0 "$KEYSTORE_FILE")"
+            printf '%s\n' \
+              "Keep this file PRIVATE and SAFE! Add these 4 secrets in GitHub:" \
+              "Repository -> Settings -> Secrets and variables -> Actions -> New repository secret" \
+              "" \
+              "RELEASE_KEY_ALIAS=$KEY_ALIAS" \
+              "RELEASE_STORE_PASSWORD=$STORE_PASS" \
+              "RELEASE_KEY_PASSWORD=$KEY_PASS" \
+              "RELEASE_KEYSTORE_BASE64=$B64_CONTENT" \
+              > "$RUNNER_TEMP/signing-bundle/GITHUB-SECRETS-VALUES.txt"
+            echo "generated=true" >> "$GITHUB_OUTPUT"
+          fi
+
+          echo "::add-mask::$STORE_PASS"
+          echo "::add-mask::$KEY_PASS"
+          echo "SIGNING_KEYSTORE_PATH=$KEYSTORE_FILE" >> "$GITHUB_ENV"
+          echo "SIGNING_STORE_PASSWORD=$STORE_PASS" >> "$GITHUB_ENV"
+          echo "SIGNING_KEY_ALIAS=$KEY_ALIAS" >> "$GITHUB_ENV"
+          echo "SIGNING_KEY_PASSWORD=$KEY_PASS" >> "$GITHUB_ENV"
+
+      - name: Build Debug APK, Signed Release APK & Signed Play Store AAB
         working-directory: android
-        run: gradle assembleDebug --no-daemon
+        run: gradle assembleDebug assembleRelease bundleRelease --no-daemon
 
-      - name: Rename APK for easy install
-        run: cp android/app/build/outputs/apk/debug/app-debug.apk Status-Saver.apk
+      - name: Prepare Output Files
+        run: |
+          cp android/app/build/outputs/apk/debug/app-debug.apk Status-Saver.apk
+          cp android/app/build/outputs/apk/release/app-release.apk Status-Saver-Release.apk
+          cp android/app/build/outputs/bundle/release/app-release.aab Status-Saver-Release.aab
 
-      - name: Upload Status-Saver.apk Artifact
+      - name: Upload Status-Saver-APK (Quick Phone Install)
         uses: actions/upload-artifact@v4
         with:
           name: Status-Saver-APK
           path: Status-Saver.apk
+
+      - name: Upload Status-Saver-Store-Release-APK (Amazon / Samsung / Xiaomi Store)
+        uses: actions/upload-artifact@v4
+        with:
+          name: Status-Saver-Store-Release-APK
+          path: Status-Saver-Release.apk
+
+      - name: Upload Status-Saver-PlayStore-AAB (Google Play Store)
+        uses: actions/upload-artifact@v4
+        with:
+          name: Status-Saver-PlayStore-AAB
+          path: Status-Saver-Release.aab
+
+      - name: Upload Generated Signing Key Bundle (Save Safely for Future Store Updates)
+        if: steps.signing.outputs.generated == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: Status-Saver-Signing-Key-KEEP-SAFE
+          path: ${{ runner.temp }}/signing-bundle
+          retention-days: 14

@@ -56,7 +56,7 @@ const PULL_THRESHOLD = 62;
 const MAX_PULL_DISTANCE = 108;
 const TAB_SWIPE_THRESHOLD = 52;
 const IDLE_FULL_AD_MS = 30_000;
-const LAUNCH_AD_GRACE_MS = 8_000;
+const LAUNCH_AD_GRACE_MS = 10_000;
 const TAB_ORDER: TabKey[] = ['images', 'videos', 'stickers'];
 
 export default function App() {
@@ -292,7 +292,7 @@ export default function App() {
     return () => window.removeEventListener('resize', updateCols);
   }, []);
 
-  // 2-Second Away Revisit Listener — never fires immediately on cold app launch
+  // 2-Second Away Revisit Ad (ON) — never fires on initial app open (10s cold-launch grace window)
   useEffect(() => {
     window.__onAppRevisit = (awayMs: number) => {
       if (Date.now() - appOpenedAtRef.current < LAUNCH_AD_GRACE_MS) return;

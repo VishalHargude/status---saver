@@ -98,6 +98,9 @@ class MainActivity : AppCompatActivity() {
 
     @Volatile
     private var isNativeBannerLoaded: Boolean = false
+    @Volatile
+    private var isLoadingBanner: Boolean = false
+    private var bannerHeightPx: Int = 0
 
     @Volatile
     private var cachedStatusesJson: String = "[]"
@@ -165,12 +168,17 @@ class MainActivity : AppCompatActivity() {
             )
         }
 
+        val density = resources.displayMetrics.density
+        bannerHeightPx = maxOf((52 * density).toInt(), (60 * density).toInt())
+
         adBannerContainer = FrameLayout(this).apply {
             setBackgroundColor(Color.WHITE)
-            visibility = View.GONE
+            // Start with real visible adaptive height so Google AdMob SDK ALWAYS sees full width x height
+            visibility = View.VISIBLE
+            minimumHeight = bannerHeightPx
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
+                bannerHeightPx
             )
         }
 
@@ -283,7 +291,7 @@ class MainActivity : AppCompatActivity() {
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
                 pushStatusesAsync()
-                notifyWebBannerState(isNativeBannerLoaded)
+                notifyWebBannerState(isNativeBannerLoaded || isLoadingBanner)
             }
         }
 
@@ -315,6 +323,12 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         adView?.resume()
+        if (!isNativeBannerLoaded && !isLoadingBanner) {
+            loadNativeBottomBanner()
+        }
+        if (interstitialAd == null && !isLoadingInterstitial) {
+            loadInterstitialAd()
+        }
         pushStatusesAsync()
         // Follow-up scan after 700ms so freshly viewed WhatsApp statuses still flushing to storage are never missed
         if (::webView.isInitialized) {
@@ -335,9 +349,9 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
-        // Never show revisit ad immediately after cold app launch (6s grace window)
+        // Revisit Ad ON (after >= 2s away), but NEVER fires on initial cold app open (10s grace window)
         val sinceLaunchMs = System.currentTimeMillis() - appStartedAtMs
-        if (leftAt > 0L && sinceLaunchMs >= 6000L) {
+        if (leftAt > 0L && sinceLaunchMs >= 10_000L) {
             val awayMs = System.currentTimeMillis() - leftAt
             if (awayMs >= 2000L && ::webView.isInitialized) {
                 webView.post {
@@ -388,6 +402,10 @@ class MainActivity : AppCompatActivity() {
                     override fun onAdFailedToLoad(loadAdError: LoadAdError) {
                         isLoadingInterstitial = false
                         interstitialAd = null
+                        // Retry automatically after 25s
+                        if (::rootLayout.isInitialized) {
+                            rootLayout.postDelayed({ loadInterstitialAd() }, 25_000L)
+                        }
                     }
                 }
             )
@@ -435,49 +453,85 @@ class MainActivity : AppCompatActivity() {
         return true
     }
 
+    private fun setBannerContainerExpanded(expanded: Boolean) {
+        val lp = adBannerContainer.layoutParams as? LinearLayout.LayoutParams ?: return
+        val targetHeight = if (expanded) bannerHeightPx else 0
+        adBannerContainer.minimumHeight = targetHeight
+        adBannerContainer.visibility = if (expanded) View.VISIBLE else View.GONE
+        if (lp.height != targetHeight) {
+            lp.height = targetHeight
+            adBannerContainer.layoutParams = lp
+        }
+        adBannerContainer.requestLayout()
+    }
+
     private fun loadNativeBottomBanner() {
-        if (isFinishing || isDestroyed) return
+        if (isFinishing || isDestroyed || isLoadingBanner || isNativeBannerLoaded) return
+        isLoadingBanner = true
         try {
             val density = resources.displayMetrics.density
             val widthPx = resources.displayMetrics.widthPixels
             val adWidthDp = maxOf(320, (widthPx / density).toInt())
             val adaptiveSize =
                 AdSize.getCurrentOrientationAnchoredAdaptiveBannerAdSize(this, adWidthDp)
+            val measuredBannerPx = adaptiveSize.getHeightInPixels(this)
+            bannerHeightPx = maxOf((52 * density).toInt(), measuredBannerPx)
+
+            // Reserve exact adaptive height BEFORE loadAd() so AdMob SDK never reports 0dp space
+            setBannerContainerExpanded(true)
+            notifyWebBannerState(true)
+
+            val existing = adView
+            if (existing != null) {
+                existing.loadAd(AdRequest.Builder().build())
+                return
+            }
 
             val banner = AdView(this).apply {
                 adUnitId = ADMOB_BOTTOM_BANNER_ID
                 setAdSize(adaptiveSize)
                 adListener = object : AdListener() {
                     override fun onAdLoaded() {
+                        isLoadingBanner = false
                         isNativeBannerLoaded = true
-                        adBannerContainer.visibility = View.VISIBLE
+                        setBannerContainerExpanded(true)
                         notifyWebBannerState(true)
                     }
 
                     override fun onAdFailedToLoad(adError: LoadAdError) {
+                        isLoadingBanner = false
                         if (!isNativeBannerLoaded) {
-                            adBannerContainer.visibility = View.GONE
+                            setBannerContainerExpanded(false)
                             notifyWebBannerState(false)
+                            // Retry automatically after 18s until AdMob fills
+                            if (::rootLayout.isInitialized) {
+                                rootLayout.postDelayed({
+                                    if (!isNativeBannerLoaded && !isLoadingBanner) {
+                                        loadNativeBottomBanner()
+                                    }
+                                }, 18_000L)
+                            }
                         }
                     }
                 }
             }
 
-            adView?.destroy()
             adView = banner
             adBannerContainer.removeAllViews()
             adBannerContainer.addView(
                 banner,
                 FrameLayout.LayoutParams(
                     FrameLayout.LayoutParams.MATCH_PARENT,
-                    FrameLayout.LayoutParams.WRAP_CONTENT,
-                    Gravity.CENTER_HORIZONTAL
+                    bannerHeightPx,
+                    Gravity.CENTER
                 )
             )
             banner.loadAd(AdRequest.Builder().build())
         } catch (_: Exception) {
+            isLoadingBanner = false
             isNativeBannerLoaded = false
-            adBannerContainer.visibility = View.GONE
+            setBannerContainerExpanded(false)
+            notifyWebBannerState(false)
         }
     }
 
@@ -1192,7 +1246,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         @JavascriptInterface
-        fun hasNativeBannerAd(): Boolean = isNativeBannerLoaded
+        fun hasNativeBannerAd(): Boolean = isNativeBannerLoaded || isLoadingBanner
 
         @JavascriptInterface
         fun showInterstitialAd(): Boolean = showNativeInterstitialIfReady()
@@ -1203,6 +1257,6 @@ class MainActivity : AppCompatActivity() {
         private const val ADMOB_INTERSTITIAL_ID = "ca-app-pub-9124179274908260/1690653780"
         private const val KEY_TREE_URI = "wa_tree_uri"
         private const val KEY_CACHE_VERSION = "web_cache_ver"
-        private const val CACHE_VERSION = 8
+        private const val CACHE_VERSION = 12
     }
 }
