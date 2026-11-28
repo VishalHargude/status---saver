@@ -56,7 +56,9 @@ const PULL_THRESHOLD = 62;
 const MAX_PULL_DISTANCE = 108;
 const TAB_SWIPE_THRESHOLD = 52;
 const IDLE_FULL_AD_MS = 30_000;
-const LAUNCH_AD_GRACE_MS = 10_000;
+const LAUNCH_AD_GRACE_MS = 30_000;
+const MIN_FULL_AD_GAP_MS = 45_000;
+const FRESH_RELAUNCH_AWAY_MS = 180_000;
 const TAB_ORDER: TabKey[] = ['images', 'videos', 'stickers'];
 
 export default function App() {
@@ -74,22 +76,35 @@ export default function App() {
     return 2;
   });
   const [savedItems, setSavedItems] = useState<StatusItem[]>([]);
-  const [viewedStatuses, setViewedStatuses] = useState<StatusItem[]>([]);
+  const [viewedStatuses, setViewedStatuses] = useState<StatusItem[]>(() => {
+    if (typeof window === 'undefined') return [];
+    return readNativeAndroidStatuses() ?? [];
+  });
   const [waFolderHandle, setWaFolderHandle] = useState<FileSystemDirectoryHandle | null>(null);
-  const [hasPermission, setHasPermission] = useState(false);
+  const [hasPermission, setHasPermission] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    const bridge = window.AndroidStatusBridge;
+    return Boolean(
+      bridge && typeof bridge.hasFolderPermission === 'function' && bridge.hasFolderPermission()
+    );
+  });
   const [showPermissionPrompt, setShowPermissionPrompt] = useState(false);
   const [savingId, setSavingId] = useState<string | null>(null);
   const [viewerIndex, setViewerIndex] = useState<number | null>(null);
 
-  // Ultra-smooth GPU-composited pull-to-refresh + true 3-pane ViewPager horizontal swipe
-  const [pullDistance, setPullDistance] = useState(0);
-  const [tabSwipeX, setTabSwipeX] = useState(0);
-  const [isDraggingTab, setIsDraggingTab] = useState(false);
-  const [isActivelyPulling, setIsActivelyPulling] = useState(false);
+  // Ultra-smooth zero-re-render GPU pull-to-refresh + 3-pane ViewPager horizontal swipe
   const [isRefreshing, setIsRefreshing] = useState(false);
-  const [viewportWidth, setViewportWidth] = useState<number>(() =>
+  const viewportWidthRef = useRef<number>(
     typeof window !== 'undefined' ? window.innerWidth : 390
   );
+  const tabSwipeXRef = useRef<number>(0);
+  const pullDistanceRef = useRef<number>(0);
+  const pagerTrackRef = useRef<HTMLDivElement | null>(null);
+  const tabIndicatorRef = useRef<HTMLDivElement | null>(null);
+  const pullWrapRef = useRef<HTMLDivElement | null>(null);
+  const pullPillRef = useRef<HTMLDivElement | null>(null);
+  const pullSpinnerRef = useRef<SVGSVGElement | null>(null);
+  const pullLabelRef = useRef<HTMLSpanElement | null>(null);
   const touchStartYRef = useRef<number | null>(null);
   const touchStartXRef = useRef<number | null>(null);
   const touchStartTimeRef = useRef<number>(0);
@@ -140,17 +155,26 @@ export default function App() {
   const toastTimerRef = useRef<number | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const lastLiveSignatureRef = useRef<string>('');
+  const lastLiveSignatureRef = useRef<string>(
+    viewedStatuses.map((i) => `${i.id}:${i.createdAt}:${i.size}`).join('|')
+  );
   const appOpenedAtRef = useRef<number>(Date.now());
   const hiddenAtRef = useRef<number>(0);
   const lastFullAdAtRef = useRef<number>(0);
   const isPickingWebFolderRef = useRef<boolean>(false);
   const isOnline = useOnlineStatus();
 
-  const triggerFullPageAd = useCallback(() => {
+  const triggerFullPageAd = useCallback((isAutoTrigger = false) => {
     if (backStateRef.current.showFullPageAd) return;
     const now = Date.now();
-    if (now - lastFullAdAtRef.current < 1200) return;
+    // NEVER show auto-triggered ads right after app launch or back-to-back
+    if (isAutoTrigger) {
+      if (now - appOpenedAtRef.current < LAUNCH_AD_GRACE_MS) return;
+      if (now - lastFullAdAtRef.current < MIN_FULL_AD_GAP_MS) return;
+    } else if (now - lastFullAdAtRef.current < 1500) {
+      return;
+    }
+    hiddenAtRef.current = 0;
     lastFullAdAtRef.current = now;
     setAdSeed((prev) => prev + 1);
 
@@ -237,8 +261,14 @@ export default function App() {
       }
       const synced = await syncRealtimeStatuses(savedHandle, false);
       if (!active) return;
-      if (!synced) {
+      const bridge = typeof window !== 'undefined' ? window.AndroidStatusBridge : undefined;
+      const nativeAlreadyAllowed = Boolean(
+        bridge && typeof bridge.hasFolderPermission === 'function' && bridge.hasFolderPermission()
+      );
+      if (!synced && !nativeAlreadyAllowed) {
         setShowPermissionPrompt(true);
+      } else {
+        setShowPermissionPrompt(false);
       }
     })();
     ensureAdSenseScriptLoaded();
@@ -247,7 +277,7 @@ export default function App() {
     };
   }, [syncRealtimeStatuses]);
 
-  // Real-time background listener: syncs immediately on WhatsApp return, native push event, & every 2s
+  // Real-time background listener: syncs immediately on WhatsApp return & native push event
   useEffect(() => {
     const refreshLiveStatuses = () => {
       if (document.visibilityState === 'visible') {
@@ -258,6 +288,8 @@ export default function App() {
 
     const handleNativePush = (event: Event) => {
       const custom = event as CustomEvent<NativeWhatsAppStatusPayload[]>;
+      isPickingWebFolderRef.current = false;
+      hiddenAtRef.current = 0;
       setHasPermission(true);
       setShowPermissionPrompt(false);
       if (Array.isArray(custom.detail)) {
@@ -280,10 +312,10 @@ export default function App() {
     };
   }, [waFolderHandle, syncRealtimeStatuses, applyLiveStatuses]);
 
-  // Track responsive grid columns + viewport width for inline ads and 1:1 ViewPager swipe
+  // Track responsive grid columns + viewport width ref for inline ads and 1:1 ViewPager swipe
   useEffect(() => {
     const updateCols = () => {
-      setViewportWidth(window.innerWidth);
+      viewportWidthRef.current = window.innerWidth;
       if (window.innerWidth >= 768) setGridCols(4);
       else if (window.innerWidth >= 640) setGridCols(3);
       else setGridCols(2);
@@ -292,12 +324,16 @@ export default function App() {
     return () => window.removeEventListener('resize', updateCols);
   }, []);
 
-  // 2-Second Away Revisit Ad (ON) — never fires on initial app open (10s cold-launch grace window)
+  // Revisit Ad — NEVER fires on app launch, NEVER after folder permission, NEVER after >3m fresh relaunch
   useEffect(() => {
     window.__onAppRevisit = (awayMs: number) => {
+      if (awayMs > FRESH_RELAUNCH_AWAY_MS) {
+        appOpenedAtRef.current = Date.now();
+        return;
+      }
       if (Date.now() - appOpenedAtRef.current < LAUNCH_AD_GRACE_MS) return;
-      if (awayMs >= 2000 && !showSplash) {
-        triggerFullPageAd();
+      if (awayMs >= 2500 && !showSplash && !showPermissionPrompt) {
+        triggerFullPageAd(true);
       }
     };
 
@@ -310,17 +346,21 @@ export default function App() {
         if (isPickingWebFolderRef.current) {
           isPickingWebFolderRef.current = false;
           hiddenAtRef.current = 0;
+          appOpenedAtRef.current = Date.now();
           return;
         }
-        if (Date.now() - appOpenedAtRef.current < LAUNCH_AD_GRACE_MS) {
-          hiddenAtRef.current = 0;
-          return;
-        }
-        if (hiddenAtRef.current > 0 && !showSplash) {
+        if (hiddenAtRef.current > 0) {
           const awayMs = Date.now() - hiddenAtRef.current;
           hiddenAtRef.current = 0;
-          if (awayMs >= 2000) {
-            triggerFullPageAd();
+          if (awayMs > FRESH_RELAUNCH_AWAY_MS) {
+            appOpenedAtRef.current = Date.now();
+            return;
+          }
+          if (Date.now() - appOpenedAtRef.current < LAUNCH_AD_GRACE_MS) {
+            return;
+          }
+          if (awayMs >= 2500 && !showSplash && !showPermissionPrompt) {
+            triggerFullPageAd(true);
           }
         }
       }
@@ -331,11 +371,11 @@ export default function App() {
       delete window.__onAppRevisit;
       document.removeEventListener('visibilitychange', handleVisibilityRevisit);
     };
-  }, [showSplash, triggerFullPageAd]);
+  }, [showSplash, showPermissionPrompt, triggerFullPageAd]);
 
-  // 15-Second Inactivity Full-Page Ad: if user stays idle for >15s without interacting, show full-page ad
+  // 30-Second Inactivity Full-Page Ad (never interrupts launch, permission prompt, or playing videos)
   useEffect(() => {
-    if (showSplash || showFullPageAd || showExitModal || exitedScreen) return;
+    if (showSplash || showPermissionPrompt || showFullPageAd || showExitModal || exitedScreen) return;
 
     let idleTimer: number | null = null;
 
@@ -354,7 +394,7 @@ export default function App() {
           scheduleIdleAd();
           return;
         }
-        triggerFullPageAd();
+        triggerFullPageAd(true);
       }, IDLE_FULL_AD_MS);
     };
 
@@ -382,7 +422,7 @@ export default function App() {
       }
       document.removeEventListener('visibilitychange', scheduleIdleAd);
     };
-  }, [showSplash, showFullPageAd, showExitModal, exitedScreen, triggerFullPageAd]);
+  }, [showSplash, showPermissionPrompt, showFullPageAd, showExitModal, exitedScreen, triggerFullPageAd]);
 
   // Keep fresh state snapshot for Android hardware/gesture Back & browser Back
   const backStateRef = useRef({
@@ -480,6 +520,8 @@ export default function App() {
     // 1. Native Android APK SAF permission (direct Android/media/com.whatsapp/WhatsApp/Media/.Statuses)
     const bridge = typeof window !== 'undefined' ? window.AndroidStatusBridge : undefined;
     if (bridge && typeof bridge.requestFolderPermission === 'function') {
+      isPickingWebFolderRef.current = true;
+      hiddenAtRef.current = 0;
       setShowPermissionPrompt(false);
       bridge.requestFolderPermission();
       return;
@@ -497,6 +539,7 @@ export default function App() {
     // 3. File System Directory Picker where supported
     if (supportsAutoFolderAccess()) {
       isPickingWebFolderRef.current = true;
+      hiddenAtRef.current = 0;
       const picked = await pickWhatsAppStatusesFolder();
       isPickingWebFolderRef.current = false;
       if (picked) {
@@ -518,8 +561,71 @@ export default function App() {
     // 4. Mobile browser fallback multi-file picker
     setShowPermissionPrompt(false);
     isPickingWebFolderRef.current = true;
+    hiddenAtRef.current = 0;
     fileInputRef.current?.click();
   }, [waFolderHandle, syncFromHandle, applyLiveStatuses, showToast]);
+
+  // Direct GPU DOM transform helpers — 60fps swipe & pull with ZERO React re-renders per frame
+  const applyPagerTransform = useCallback((swipeX: number, dragging: boolean, tabIdx: number) => {
+    const track = pagerTrackRef.current;
+    if (track) {
+      track.style.transition = dragging
+        ? 'none'
+        : 'transform 300ms cubic-bezier(0.22, 1, 0.36, 1)';
+      track.style.transform = `translate3d(calc(${-tabIdx * (100 / 3)}% + ${swipeX}px), 0, 0)`;
+    }
+    const indicator = tabIndicatorRef.current;
+    if (indicator) {
+      const vw = Math.max(320, viewportWidthRef.current);
+      indicator.style.transition = dragging
+        ? 'none'
+        : 'transform 300ms cubic-bezier(0.22, 1, 0.36, 1)';
+      indicator.style.transform = `translate3d(${(tabIdx - swipeX / vw) * 100}%, 0, 0)`;
+    }
+  }, []);
+
+  const applyPullTransform = useCallback((dist: number, pulling: boolean, refreshing: boolean) => {
+    const wrap = pullWrapRef.current;
+    if (wrap) {
+      wrap.style.transition = pulling
+        ? 'none'
+        : 'transform 280ms cubic-bezier(0.22, 1, 0.36, 1)';
+      wrap.style.transform = `translate3d(0, ${refreshing ? 56 : dist}px, 0)`;
+    }
+    const pill = pullPillRef.current;
+    if (pill) {
+      const opacity = refreshing ? 1 : Math.min(1, dist / (PULL_THRESHOLD * 0.85));
+      const translateY = refreshing ? 4 : Math.max(-28, dist * 0.45 - 24);
+      const scale = refreshing ? 1 : Math.min(1, 0.8 + (dist / MAX_PULL_DISTANCE) * 0.22);
+      pill.style.transition = pulling
+        ? 'none'
+        : 'transform 280ms cubic-bezier(0.22, 1, 0.36, 1), opacity 200ms ease-out';
+      pill.style.opacity = String(opacity);
+      pill.style.transform = `translate3d(0, ${translateY}px, 0) scale(${scale})`;
+    }
+    const spinner = pullSpinnerRef.current;
+    if (spinner && !refreshing) {
+      spinner.style.transform = `rotate(${Math.round(dist * 4)}deg)`;
+    }
+    const label = pullLabelRef.current;
+    if (label && !refreshing) {
+      label.textContent =
+        dist >= PULL_THRESHOLD ? 'Release to refresh' : 'Pull down to refresh';
+    }
+  }, []);
+
+  // Keep ViewPager & Pull indicators smoothly synced on tab tap or refresh completion
+  useEffect(() => {
+    tabSwipeXRef.current = 0;
+    applyPagerTransform(0, false, TAB_ORDER.indexOf(activeTab));
+  }, [activeTab, applyPagerTransform]);
+
+  useEffect(() => {
+    if (!isRefreshing) {
+      pullDistanceRef.current = 0;
+    }
+    applyPullTransform(isRefreshing ? PULL_THRESHOLD : 0, false, isRefreshing);
+  }, [isRefreshing, applyPullTransform]);
 
   const handlePullRefresh = useCallback(async () => {
     if (isRefreshing) return;
@@ -533,9 +639,9 @@ export default function App() {
       }
     } finally {
       window.setTimeout(() => {
+        pullDistanceRef.current = 0;
         setIsRefreshing(false);
-        setPullDistance(0);
-      }, 520);
+      }, 480);
     }
   }, [isRefreshing, syncRealtimeStatuses, waFolderHandle, hasPermission, showToast, handleRequestFolderPermission]);
 
@@ -577,12 +683,10 @@ export default function App() {
       if (gestureAxisRef.current === 'none' && (absX > 9 || absY > 9)) {
         if (absX > absY * 1.15) {
           gestureAxisRef.current = 'tab';
-          setIsDraggingTab(true);
         } else if (deltaY > 0 && window.scrollY <= 1 && !isRefreshing) {
           gestureAxisRef.current = 'pull';
-          setIsActivelyPulling(true);
         } else {
-          // Normal vertical page scroll — release gesture tracking immediately
+          // Normal vertical page scroll — release gesture tracking immediately for native 60fps scroll
           isPullingRef.current = false;
           return;
         }
@@ -593,27 +697,27 @@ export default function App() {
         const pushingEdge =
           (deltaX > 0 && currentIdx === 0) ||
           (deltaX < 0 && currentIdx === TAB_ORDER.length - 1);
-        const maxDrag = Math.max(260, viewportWidth * 0.92);
+        const maxDrag = Math.max(260, viewportWidthRef.current * 0.92);
         const nextX = pushingEdge
           ? Math.round(deltaX * 0.22)
           : Math.max(-maxDrag, Math.min(maxDrag, Math.round(deltaX)));
-        setTabSwipeX(nextX);
+        tabSwipeXRef.current = nextX;
+        applyPagerTransform(nextX, true, currentIdx);
         return;
       }
 
       if (gestureAxisRef.current === 'pull' && !isRefreshing) {
         if (deltaY > 6 && window.scrollY <= 1) {
-          // Elastic rubber-band curve for silky-smooth pull-down motion
           const elastic = Math.round(MAX_PULL_DISTANCE * (1 - Math.exp(-deltaY / 135)));
-          if (!isActivelyPulling) setIsActivelyPulling(true);
-          setPullDistance(elastic);
-        } else if (deltaY <= 0) {
-          setPullDistance(0);
-          setIsActivelyPulling(false);
+          pullDistanceRef.current = elastic;
+          applyPullTransform(elastic, true, false);
+        } else if (deltaY <= 0 && pullDistanceRef.current !== 0) {
+          pullDistanceRef.current = 0;
+          applyPullTransform(0, true, false);
         }
       }
     },
-    [activeTab, viewportWidth, isRefreshing, isActivelyPulling]
+    [activeTab, isRefreshing, applyPagerTransform, applyPullTransform]
   );
 
   const handleTouchEnd = useCallback(() => {
@@ -624,44 +728,51 @@ export default function App() {
     gestureAxisRef.current = 'none';
     touchStartYRef.current = null;
     touchStartXRef.current = null;
-    setIsActivelyPulling(false);
-    setIsDraggingTab(false);
 
     if (axis === 'tab') {
       const currentIdx = TAB_ORDER.indexOf(activeTab);
-      const velocity = tabSwipeX / elapsedMs; // px per ms
-      const distanceThreshold = Math.max(TAB_SWIPE_THRESHOLD, viewportWidth * 0.18);
+      const swipeX = tabSwipeXRef.current;
+      tabSwipeXRef.current = 0;
+      const velocity = swipeX / elapsedMs;
+      const distanceThreshold = Math.max(TAB_SWIPE_THRESHOLD, viewportWidthRef.current * 0.18);
       const goNext =
-        (tabSwipeX <= -distanceThreshold || (velocity < -0.32 && tabSwipeX < -24)) &&
+        (swipeX <= -distanceThreshold || (velocity < -0.32 && swipeX < -24)) &&
         currentIdx < TAB_ORDER.length - 1;
       const goPrev =
-        (tabSwipeX >= distanceThreshold || (velocity > 0.32 && tabSwipeX > 24)) &&
+        (swipeX >= distanceThreshold || (velocity > 0.32 && swipeX > 24)) &&
         currentIdx > 0;
 
       if (goNext) {
-        setActiveTab(TAB_ORDER[currentIdx + 1]);
+        const nextIdx = currentIdx + 1;
+        applyPagerTransform(0, false, nextIdx);
+        setActiveTab(TAB_ORDER[nextIdx]);
         setViewerIndex(null);
         rotateScreenAds();
-        window.scrollTo({ top: 0, behavior: 'smooth' });
+        if (window.scrollY > 0) window.scrollTo(0, 0);
       } else if (goPrev) {
-        setActiveTab(TAB_ORDER[currentIdx - 1]);
+        const prevIdx = currentIdx - 1;
+        applyPagerTransform(0, false, prevIdx);
+        setActiveTab(TAB_ORDER[prevIdx]);
         setViewerIndex(null);
         rotateScreenAds();
-        window.scrollTo({ top: 0, behavior: 'smooth' });
+        if (window.scrollY > 0) window.scrollTo(0, 0);
+      } else {
+        applyPagerTransform(0, false, currentIdx);
       }
-      setTabSwipeX(0);
       return;
     }
 
     if (axis === 'pull') {
-      if (pullDistance >= PULL_THRESHOLD) {
-        setPullDistance(PULL_THRESHOLD);
+      if (pullDistanceRef.current >= PULL_THRESHOLD) {
+        pullDistanceRef.current = PULL_THRESHOLD;
+        applyPullTransform(PULL_THRESHOLD, false, true);
         void handlePullRefresh();
       } else {
-        setPullDistance(0);
+        pullDistanceRef.current = 0;
+        applyPullTransform(0, false, false);
       }
     }
-  }, [activeTab, tabSwipeX, viewportWidth, pullDistance, handlePullRefresh, rotateScreenAds]);
+  }, [activeTab, applyPagerTransform, applyPullTransform, handlePullRefresh, rotateScreenAds]);
 
   const handleFilesSelected = useCallback(
     (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -699,6 +810,22 @@ export default function App() {
       stickers: viewedStatuses.filter((i) => i.kind === 'sticker'),
     }),
     [viewedStatuses]
+  );
+
+  const itemsByTabRef = useRef(itemsByTab);
+  itemsByTabRef.current = itemsByTab;
+
+  // Stable callback so React.memo(StatusCard) skips unnecessary re-renders during scroll/tab updates
+  const handleOpenStatusCard = useCallback(
+    (item: StatusItem) => {
+      const targetTab: TabKey =
+        item.kind === 'video' ? 'videos' : item.kind === 'sticker' ? 'stickers' : 'images';
+      const idx = itemsByTabRef.current[targetTab].findIndex((x) => x.id === item.id);
+      setActiveTab(targetTab);
+      rotateScreenAds();
+      setViewerIndex(idx >= 0 ? idx : 0);
+    },
+    [rotateScreenAds]
   );
 
   const activeTabIndex = TAB_ORDER.indexOf(activeTab);
@@ -1045,15 +1172,12 @@ export default function App() {
           </div>
           {/* Continuously Gliding White Active Tab Indicator */}
           <div
+            ref={tabIndicatorRef}
             aria-hidden="true"
             className="pointer-events-none absolute bottom-0 left-0 w-1/3 px-4 will-change-transform"
             style={{
-              transform: `translate3d(${
-                (activeTabIndex - tabSwipeX / Math.max(320, viewportWidth)) * 100
-              }%, 0, 0)`,
-              transition: isDraggingTab
-                ? 'none'
-                : 'transform 340ms cubic-bezier(0.22, 1, 0.36, 1)',
+              transform: `translate3d(${activeTabIndex * 100}%, 0, 0)`,
+              transition: 'transform 300ms cubic-bezier(0.22, 1, 0.36, 1)',
             }}
           >
             <div className="h-[3.5px] w-full rounded-t-full bg-white shadow-[0_-1px_8px_rgba(255,255,255,0.85)]" />
@@ -1065,61 +1189,54 @@ export default function App() {
       <div className="relative flex-1 flex flex-col overflow-x-hidden">
         {/* Smooth Floating Refresh Pill */}
         <div
-          aria-hidden={!isRefreshing && pullDistance === 0}
+          ref={pullPillRef}
+          aria-hidden={!isRefreshing}
           className="pointer-events-none absolute inset-x-0 top-0 z-20 flex justify-center pt-2.5 will-change-transform"
           style={{
-            opacity: isRefreshing ? 1 : Math.min(1, pullDistance / (PULL_THRESHOLD * 0.85)),
-            transform: `translate3d(0, ${
-              isRefreshing ? 4 : Math.max(-28, pullDistance * 0.45 - 24)
-            }px, 0) scale(${isRefreshing ? 1 : Math.min(1, 0.8 + (pullDistance / MAX_PULL_DISTANCE) * 0.22)})`,
-            transition: isActivelyPulling
-              ? 'none'
-              : 'transform 320ms cubic-bezier(0.22, 1, 0.36, 1), opacity 220ms ease-out',
+            opacity: isRefreshing ? 1 : 0,
+            transform: isRefreshing
+              ? 'translate3d(0, 4px, 0) scale(1)'
+              : 'translate3d(0, -24px, 0) scale(0.8)',
+            transition:
+              'transform 280ms cubic-bezier(0.22, 1, 0.36, 1), opacity 200ms ease-out',
           }}
         >
           <div className="flex items-center gap-2 rounded-full bg-white px-4 py-2 text-xs font-bold text-[#EA580C] shadow-lg border border-[#F5D4BC]">
             <Loader2
+              ref={pullSpinnerRef}
               className={`h-4 w-4 ${isRefreshing ? 'animate-spin' : ''}`}
-              style={
-                !isRefreshing
-                  ? { transform: `rotate(${Math.round(pullDistance * 4)}deg)` }
-                  : undefined
-              }
             />
-            <span>
-              {isRefreshing
-                ? 'Loading WhatsApp statuses...'
-                : pullDistance >= PULL_THRESHOLD
-                  ? 'Release to refresh'
-                  : 'Pull down to refresh'}
+            <span ref={pullLabelRef}>
+              {isRefreshing ? 'Loading WhatsApp statuses...' : 'Pull down to refresh'}
             </span>
           </div>
         </div>
 
         {/* Vertical Pull-to-Refresh Wrapper */}
         <div
+          ref={pullWrapRef}
           className="flex-1 w-full will-change-transform"
           style={{
-            transform: `translate3d(0, ${isRefreshing ? 56 : pullDistance}px, 0)`,
-            transition: isActivelyPulling
-              ? 'none'
-              : 'transform 320ms cubic-bezier(0.22, 1, 0.36, 1)',
+            transform: `translate3d(0, ${isRefreshing ? 56 : 0}px, 0)`,
+            transition: 'transform 280ms cubic-bezier(0.22, 1, 0.36, 1)',
           }}
         >
           {/* True 3-Pane Horizontal ViewPager Track (Images | Videos | Stickers) */}
           <div
+            ref={pagerTrackRef}
             className="flex w-[300%] items-start will-change-transform"
             style={{
-              transform: `translate3d(calc(${-activeTabIndex * (100 / 3)}% + ${tabSwipeX}px), 0, 0)`,
-              transition: isDraggingTab
-                ? 'none'
-                : 'transform 340ms cubic-bezier(0.22, 1, 0.36, 1)',
+              transform: `translate3d(${-activeTabIndex * (100 / 3)}%, 0, 0)`,
+              transition: 'transform 300ms cubic-bezier(0.22, 1, 0.36, 1)',
             }}
           >
             {TAB_ORDER.map((tabKey) => {
               const tabItems = itemsByTab[tabKey];
-              const tabChunks = chunksByTab[tabKey];
               const isPaneActive = tabKey === activeTab;
+              // Render full list on active tab, and lightweight preview chunk on inactive tabs to eliminate lag
+              const tabChunks = isPaneActive
+                ? chunksByTab[tabKey]
+                : chunksByTab[tabKey].slice(0, 1);
               const emptyTitle =
                 tabKey === 'images'
                   ? 'No Status Images Yet'
@@ -1198,16 +1315,12 @@ export default function App() {
                           return (
                             <React.Fragment key={`${tabKey}_chunk_${chunkIdx}`}>
                               <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-1.5 sm:gap-2">
-                                {chunk.items.map((item, offset) => (
+                                {chunk.items.map((item) => (
                                   <StatusCard
                                     key={item.id}
                                     item={item}
                                     isSaved={savedIdSet.has(item.id)}
-                                    onOpen={() => {
-                                      setActiveTab(tabKey);
-                                      rotateScreenAds();
-                                      setViewerIndex(chunk.startIndex + offset);
-                                    }}
+                                    onOpen={handleOpenStatusCard}
                                   />
                                 ))}
                               </div>

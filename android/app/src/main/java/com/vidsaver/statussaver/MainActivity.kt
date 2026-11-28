@@ -104,10 +104,15 @@ class MainActivity : AppCompatActivity() {
 
     @Volatile
     private var cachedStatusesJson: String = "[]"
+    @Volatile
+    private var lastPushedStatusesJson: String = ""
 
     private val folderPicker = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
+        isPickingFolder = false
+        leftAppAtMs = 0L
+        appStartedAtMs = System.currentTimeMillis()
         val treeUri: Uri = result.data?.data ?: return@registerForActivityResult
         try {
             contentResolver.takePersistableUriPermission(
@@ -115,7 +120,7 @@ class MainActivity : AppCompatActivity() {
                 Intent.FLAG_GRANT_READ_URI_PERMISSION
             )
             prefs.edit().putString(KEY_TREE_URI, treeUri.toString()).apply()
-            pushStatusesAsync()
+            pushStatusesAsync(force = true)
         } catch (_: Exception) {
             // Permission rejected or unavailable
         }
@@ -125,6 +130,8 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         appStartedAtMs = System.currentTimeMillis()
+        // Hydrate last known status list immediately so app launches straight into content with zero flash
+        cachedStatusesJson = prefs.getString(KEY_LAST_STATUSES_JSON, "[]") ?: "[]"
 
         WindowCompat.setDecorFitsSystemWindows(window, false)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -159,7 +166,6 @@ class MainActivity : AppCompatActivity() {
         }
 
         webView = WebView(this).apply {
-            setLayerType(View.LAYER_TYPE_HARDWARE, null)
             overScrollMode = View.OVER_SCROLL_NEVER
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -329,11 +335,7 @@ class MainActivity : AppCompatActivity() {
         if (interstitialAd == null && !isLoadingInterstitial) {
             loadInterstitialAd()
         }
-        pushStatusesAsync()
-        // Follow-up scan after 700ms so freshly viewed WhatsApp statuses still flushing to storage are never missed
-        if (::webView.isInitialized) {
-            webView.postDelayed({ pushStatusesAsync() }, 700L)
-        }
+        pushStatusesAsync(force = false)
         applyFullscreenMode(isFullscreenMode)
 
         val leftAt = leftAppAtMs
@@ -341,6 +343,7 @@ class MainActivity : AppCompatActivity() {
 
         if (isPickingFolder) {
             isPickingFolder = false
+            appStartedAtMs = System.currentTimeMillis()
             return
         }
 
@@ -349,11 +352,16 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
-        // Revisit Ad ON (after >= 2s away), but NEVER fires on initial cold app open (10s grace window)
-        val sinceLaunchMs = System.currentTimeMillis() - appStartedAtMs
-        if (leftAt > 0L && sinceLaunchMs >= 10_000L) {
+        if (leftAt > 0L) {
             val awayMs = System.currentTimeMillis() - leftAt
-            if (awayMs >= 2000L && ::webView.isInitialized) {
+            // If user was away > 3 minutes, treat as a fresh app launch (NO immediate ad!)
+            if (awayMs > 180_000L) {
+                appStartedAtMs = System.currentTimeMillis()
+                return
+            }
+            // Revisit Ad ONLY for brief active-session revisit (2.5s..3m) and NEVER within 30s of app launch
+            val sinceLaunchMs = System.currentTimeMillis() - appStartedAtMs
+            if (sinceLaunchMs >= 30_000L && awayMs >= 2_500L && ::webView.isInitialized) {
                 webView.post {
                     webView.evaluateJavascript(
                         "window.__onAppRevisit && window.__onAppRevisit($awayMs);",
@@ -376,8 +384,17 @@ class MainActivity : AppCompatActivity() {
         try {
             MobileAds.initialize(this) {
                 runOnUiThread {
-                    loadNativeBottomBanner()
-                    loadInterstitialAd()
+                    if (!isFinishing && !isDestroyed) {
+                        if (::webView.isInitialized) {
+                            try {
+                                MobileAds.registerWebView(webView)
+                            } catch (_: Exception) {
+                                // Optional WebView Ads registration
+                            }
+                        }
+                        loadNativeBottomBanner()
+                        loadInterstitialAd()
+                    }
                 }
             }
         } catch (_: Exception) {
@@ -483,7 +500,11 @@ class MainActivity : AppCompatActivity() {
 
             val existing = adView
             if (existing != null) {
-                existing.loadAd(AdRequest.Builder().build())
+                adBannerContainer.post {
+                    if (!isFinishing && !isDestroyed) {
+                        existing.loadAd(AdRequest.Builder().build())
+                    }
+                }
                 return
             }
 
@@ -526,7 +547,12 @@ class MainActivity : AppCompatActivity() {
                     Gravity.CENTER
                 )
             )
-            banner.loadAd(AdRequest.Builder().build())
+            // Post loadAd so AdView is measured at full adaptive width & height before requesting ad
+            adBannerContainer.post {
+                if (!isFinishing && !isDestroyed) {
+                    banner.loadAd(AdRequest.Builder().build())
+                }
+            }
         } catch (_: Exception) {
             isLoadingBanner = false
             isNativeBannerLoaded = false
@@ -603,10 +629,20 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun hasPersistedPermission(): Boolean {
-        val saved = prefs.getString(KEY_TREE_URI, null) ?: return false
-        return contentResolver.persistedUriPermissions.any {
-            it.uri.toString() == saved && it.isReadPermission
+        val saved = prefs.getString(KEY_TREE_URI, null)
+        val persisted = contentResolver.persistedUriPermissions
+        if (!saved.isNullOrBlank()) {
+            if (persisted.any { it.uri.toString() == saved && it.isReadPermission }) {
+                return true
+            }
         }
+        // Auto-adopt any existing persisted WhatsApp folder permission so user NEVER has to pick it again
+        val existing = persisted.firstOrNull { it.isReadPermission }
+        if (existing != null) {
+            prefs.edit().putString(KEY_TREE_URI, existing.uri.toString()).apply()
+            return true
+        }
+        return false
     }
 
     /**
@@ -707,11 +743,17 @@ class MainActivity : AppCompatActivity() {
         return arr.toString()
     }
 
-    private fun pushStatusesAsync() {
+    private fun pushStatusesAsync(force: Boolean = true) {
         if (!hasPersistedPermission()) return
         ioExecutor.execute {
             val json = queryStatusesFast()
+            val changed = json != lastPushedStatusesJson
             cachedStatusesJson = json
+            if (changed) {
+                prefs.edit().putString(KEY_LAST_STATUSES_JSON, json).apply()
+            }
+            if (!force && !changed) return@execute
+            lastPushedStatusesJson = json
             runOnUiThread {
                 if (::webView.isInitialized) {
                     webView.evaluateJavascript(
@@ -1212,7 +1254,7 @@ class MainActivity : AppCompatActivity() {
 
         @JavascriptInterface
         fun refreshStatuses() {
-            pushStatusesAsync()
+            pushStatusesAsync(force = true)
         }
 
         @JavascriptInterface
@@ -1256,7 +1298,8 @@ class MainActivity : AppCompatActivity() {
         private const val ADMOB_BOTTOM_BANNER_ID = "ca-app-pub-9124179274908260/9392729034"
         private const val ADMOB_INTERSTITIAL_ID = "ca-app-pub-9124179274908260/1690653780"
         private const val KEY_TREE_URI = "wa_tree_uri"
+        private const val KEY_LAST_STATUSES_JSON = "wa_last_statuses_json"
         private const val KEY_CACHE_VERSION = "web_cache_ver"
-        private const val CACHE_VERSION = 12
+        private const val CACHE_VERSION = 13
     }
 }
