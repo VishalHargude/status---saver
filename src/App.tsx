@@ -160,12 +160,13 @@ export default function App() {
   const hiddenAtRef = useRef<number>(0);
   const lastFullAdAtRef = useRef<number>(0);
   const isPickingWebFolderRef = useRef<boolean>(false);
+  const isShowingNativeAdRef = useRef<boolean>(false);
   const isOnline = useOnlineStatus();
 
   const triggerFullPageAd = useCallback(() => {
-    if (backStateRef.current.showFullPageAd) return;
+    if (backStateRef.current.showFullPageAd || isShowingNativeAdRef.current) return;
     const now = Date.now();
-    if (now - lastFullAdAtRef.current < 1500) return;
+    if (now - lastFullAdAtRef.current < 2500) return;
     hiddenAtRef.current = 0;
     lastFullAdAtRef.current = now;
     setAdSeed((prev) => prev + 1);
@@ -174,6 +175,8 @@ export default function App() {
     const bridge = typeof window !== 'undefined' ? window.AndroidStatusBridge : undefined;
     if (bridge && typeof bridge.showInterstitialAd === 'function') {
       if (bridge.showInterstitialAd()) {
+        isShowingNativeAdRef.current = true;
+        hiddenAtRef.current = 0;
         return;
       }
     }
@@ -316,9 +319,17 @@ export default function App() {
     return () => window.removeEventListener('resize', updateCols);
   }, []);
 
-  // 2-Second Revisit Ad (ON) — blocked ONLY during initial 6s app launch & folder permission return
+  // 2-Second Revisit Ad (ON) — blocked ONLY during initial 6s app launch, folder picker, & native AdMob interstitial
   useEffect(() => {
+    window.__onNativeInterstitialClosed = () => {
+      isShowingNativeAdRef.current = false;
+      hiddenAtRef.current = 0;
+      lastFullAdAtRef.current = Date.now();
+      window.dispatchEvent(new Event('native-ad-closed'));
+    };
+
     window.__onAppRevisit = (awayMs: number) => {
+      if (isShowingNativeAdRef.current) return;
       if (Date.now() - appOpenedAtRef.current < LAUNCH_AD_GRACE_MS) return;
       if (awayMs >= 2000 && !showSplash && !showPermissionPrompt) {
         triggerFullPageAd();
@@ -326,13 +337,28 @@ export default function App() {
     };
 
     const handleVisibilityRevisit = () => {
+      // Inside Native Android APK, MainActivity.onResume handles revisit strictly via __onAppRevisit
+      // so closing a native AdMob Interstitial NEVER triggers a second 5s fallback ad!
+      if (typeof window !== 'undefined' && window.AndroidStatusBridge) {
+        if (document.visibilityState === 'visible') {
+          hiddenAtRef.current = 0;
+          if (isShowingNativeAdRef.current) {
+            isShowingNativeAdRef.current = false;
+            lastFullAdAtRef.current = Date.now();
+            window.dispatchEvent(new Event('native-ad-closed'));
+          }
+        }
+        return;
+      }
+
       if (document.visibilityState === 'hidden') {
-        if (!isPickingWebFolderRef.current) {
+        if (!isPickingWebFolderRef.current && !isShowingNativeAdRef.current) {
           hiddenAtRef.current = Date.now();
         }
       } else if (document.visibilityState === 'visible') {
-        if (isPickingWebFolderRef.current) {
+        if (isPickingWebFolderRef.current || isShowingNativeAdRef.current) {
           isPickingWebFolderRef.current = false;
+          isShowingNativeAdRef.current = false;
           hiddenAtRef.current = 0;
           return;
         }
@@ -351,12 +377,13 @@ export default function App() {
 
     document.addEventListener('visibilitychange', handleVisibilityRevisit);
     return () => {
+      delete window.__onNativeInterstitialClosed;
       delete window.__onAppRevisit;
       document.removeEventListener('visibilitychange', handleVisibilityRevisit);
     };
   }, [showSplash, showPermissionPrompt, triggerFullPageAd]);
 
-  // 15-Second Inactivity Full-Page Ad (never interrupts launch, permission prompt, or playing videos)
+  // 15-Second Inactivity Full-Page Ad (never interrupts launch, permission prompt, native ad, or playing videos)
   useEffect(() => {
     if (showSplash || showPermissionPrompt || showFullPageAd || showExitModal || exitedScreen) return;
 
@@ -365,7 +392,7 @@ export default function App() {
     const scheduleIdleAd = () => {
       if (idleTimer !== null) window.clearTimeout(idleTimer);
       idleTimer = window.setTimeout(() => {
-        if (document.visibilityState !== 'visible') {
+        if (document.visibilityState !== 'visible' || isShowingNativeAdRef.current) {
           scheduleIdleAd();
           return;
         }
@@ -396,6 +423,7 @@ export default function App() {
     for (const evt of activityEvents) {
       window.addEventListener(evt, scheduleIdleAd, { passive: true });
     }
+    window.addEventListener('native-ad-closed', scheduleIdleAd);
     document.addEventListener('visibilitychange', scheduleIdleAd);
 
     return () => {
@@ -403,6 +431,7 @@ export default function App() {
       for (const evt of activityEvents) {
         window.removeEventListener(evt, scheduleIdleAd);
       }
+      window.removeEventListener('native-ad-closed', scheduleIdleAd);
       document.removeEventListener('visibilitychange', scheduleIdleAd);
     };
   }, [showSplash, showPermissionPrompt, showFullPageAd, showExitModal, exitedScreen, triggerFullPageAd]);
@@ -1002,19 +1031,19 @@ export default function App() {
       {/* Unified Solid Bhagwa #EA580C Branding Bar + Tabs — 100% Seamless with Top Phone Strip */}
       <div className="sticky top-0 z-30 bg-[#EA580C] shadow-sm">
         <header className="bg-[#EA580C] text-white pt-[env(safe-area-inset-top)]">
-          <div className="mx-auto flex h-[68px] max-w-6xl items-center justify-between gap-4 px-3.5 sm:px-5">
-            {/* Zone 1: Prominent Status Saver Logo + Bigger Title + Powered by VidSaver.in */}
+          <div className="mx-auto flex min-h-[68px] py-2 max-w-6xl items-center justify-between gap-2 sm:gap-4 px-3 sm:px-5">
+            {/* Zone 1: Prominent Status Saver Logo + Bigger Title + Uncut Powered by VidSaver.in */}
             <button
               type="button"
               onClick={() => setActiveTab('images')}
-              className="inline-flex min-w-0 items-center gap-3 cursor-pointer text-left"
+              className="inline-flex min-w-0 shrink-0 items-center gap-2.5 sm:gap-3 cursor-pointer text-left"
             >
               <AppLogo size="sm" variant="on-saffron" />
-              <span className="flex min-w-0 flex-col leading-none">
-                <span className="truncate text-[20px] sm:text-[22px] font-extrabold tracking-wide text-white leading-tight">
+              <span className="flex flex-col justify-center">
+                <span className="text-[19px] sm:text-[22px] font-extrabold tracking-wide text-white leading-[1.2] whitespace-nowrap">
                   Status Saver
                 </span>
-                <span className="text-[11px] sm:text-[12px] font-medium text-white/90 leading-none mt-1 truncate">
+                <span className="text-[11px] sm:text-[12px] font-medium text-white/95 leading-[1.35] mt-0.5 whitespace-nowrap">
                   Powered by VidSaver.in
                 </span>
               </span>
@@ -1308,42 +1337,42 @@ export default function App() {
                                 ))}
                               </div>
 
-                              {/* Full-width Google AdSense Inline Ad Strip */}
+                              {/* Full-width 2-Line Inline Ad Strip — exact 60px banner size matching bottom AdMob ad strip */}
                               {showInlineAd && (
-                                <div className="overflow-hidden rounded-xl border border-[#F5D4BC] bg-white shadow-2xs">
+                                <div className="-mx-1.5 sm:mx-0 overflow-hidden sm:rounded-xl border-y sm:border border-[#F5D4BC] bg-white shadow-2xs">
                                   <AdSenseSlot
                                     slotId={ADSENSE_SLOTS.infeed}
                                     refreshKey={`infeed_${tabKey}_${chunkIdx}_${adSeed}`}
                                     format="horizontal"
-                                    minHeightClass="min-h-[52px]"
+                                    minHeightClass="min-h-[60px]"
                                     fallback={
                                       <a
                                         href={inlineAd.url}
                                         target="_blank"
                                         rel="noopener noreferrer"
-                                        className="flex min-h-[52px] items-center justify-between gap-3 px-3 sm:px-4 py-1.5 hover:bg-[#FFF9F4] transition-colors"
+                                        className="flex h-[60px] items-center justify-between gap-3 px-3.5 sm:px-4 hover:bg-[#FFF9F4] transition-colors"
                                       >
-                                        <div className="flex items-center gap-2.5 min-w-0">
+                                        <div className="flex items-center gap-3 min-w-0">
                                           <img
                                             src="/assets/aistudio/Vidsaver_logo_c04caae7.JPG"
                                             alt="VidSaver"
                                             referrerPolicy="no-referrer"
-                                            className="h-7 w-auto shrink-0 object-contain"
+                                            className="h-9 w-auto shrink-0 object-contain"
                                           />
                                           <div className="min-w-0">
-                                            <div className="flex items-center gap-1.5 text-xs font-bold text-[#1C1410] truncate">
+                                            <div className="flex items-center gap-1.5 text-[13px] font-bold text-[#1C1410] truncate">
                                               <span className="truncate">{inlineAd.headline}</span>
                                               <span className="text-[10px] font-semibold text-[#C2410C] shrink-0">
                                                 · Ad
                                               </span>
                                             </div>
-                                            <p className="text-[11px] text-[#6B5446] truncate">
+                                            <p className="text-[11.5px] text-[#6B5446] truncate">
                                               {inlineAd.subtitle}
                                             </p>
                                           </div>
                                         </div>
 
-                                        <span className="inline-flex items-center gap-1 min-h-[30px] px-3 rounded-lg bg-[#EA580C] text-white text-xs font-bold whitespace-nowrap shrink-0">
+                                        <span className="inline-flex items-center gap-1 min-h-[34px] px-3.5 rounded-lg bg-[#EA580C] text-white text-xs font-bold whitespace-nowrap shrink-0">
                                           <span>{inlineAd.cta}</span>
                                           <ExternalLink className="h-3 w-3" />
                                         </span>

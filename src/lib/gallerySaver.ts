@@ -38,6 +38,7 @@ declare global {
     __nativeAdMobBannerLoaded?: boolean;
     __handleAppBack?: () => boolean;
     __onAppRevisit?: (awayMs: number) => void;
+    __onNativeInterstitialClosed?: () => void;
   }
   interface FileSystemDirectoryHandle {
     queryPermission?: (descriptor?: { mode?: 'read' | 'readwrite' }) => Promise<PermissionState>;

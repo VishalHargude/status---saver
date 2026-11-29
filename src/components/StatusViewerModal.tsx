@@ -595,14 +595,14 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
       aria-label="Status Preview"
     >
       {/* Fixed, Prominent Unified Bhagwa Branding Header — Exact #EA580C matching top phone strip */}
-      <div className="flex h-[68px] items-center justify-between gap-3 bg-[#EA580C] px-3.5 sm:px-5 shrink-0 pt-[env(safe-area-inset-top)]">
-        <div className="inline-flex min-w-0 items-center gap-3">
+      <div className="flex min-h-[68px] py-2 items-center justify-between gap-2 sm:gap-3 bg-[#EA580C] px-3 sm:px-5 shrink-0 pt-[env(safe-area-inset-top)]">
+        <div className="inline-flex min-w-0 shrink-0 items-center gap-2.5 sm:gap-3">
           <AppLogo size="sm" variant="on-saffron" />
-          <span className="flex min-w-0 flex-col leading-none">
-            <span className="truncate text-[20px] sm:text-[22px] font-extrabold tracking-wide text-white leading-tight">
+          <span className="flex flex-col justify-center">
+            <span className="text-[19px] sm:text-[22px] font-extrabold tracking-wide text-white leading-[1.2] whitespace-nowrap">
               Status Saver
             </span>
-            <span className="text-[11px] sm:text-[12px] font-medium text-white/90 leading-none mt-1 truncate">
+            <span className="text-[11px] sm:text-[12px] font-medium text-white/95 leading-[1.35] mt-0.5 whitespace-nowrap">
               Powered by VidSaver.in
             </span>
           </span>

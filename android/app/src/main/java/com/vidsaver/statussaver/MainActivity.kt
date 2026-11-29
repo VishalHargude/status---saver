@@ -447,11 +447,15 @@ class MainActivity : AppCompatActivity() {
 
                 override fun onAdDismissedFullScreenContent() {
                     isShowingNativeAd = false
+                    leftAppAtMs = 0L
+                    notifyWebInterstitialClosed()
                     loadInterstitialAd()
                 }
 
                 override fun onAdFailedToShowFullScreenContent(adError: AdError) {
                     isShowingNativeAd = false
+                    leftAppAtMs = 0L
+                    notifyWebInterstitialClosed()
                     loadInterstitialAd()
                 }
             }
@@ -459,10 +463,22 @@ class MainActivity : AppCompatActivity() {
                 readyAd.show(this@MainActivity)
             } catch (_: Exception) {
                 isShowingNativeAd = false
+                leftAppAtMs = 0L
+                notifyWebInterstitialClosed()
                 loadInterstitialAd()
             }
         }
         return true
+    }
+
+    private fun notifyWebInterstitialClosed() {
+        if (!::webView.isInitialized) return
+        webView.post {
+            webView.evaluateJavascript(
+                "window.__onNativeInterstitialClosed && window.__onNativeInterstitialClosed();",
+                null
+            )
+        }
     }
 
     private fun setBannerContainerExpanded(expanded: Boolean) {
@@ -1295,6 +1311,6 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_TREE_URI = "wa_tree_uri"
         private const val KEY_LAST_STATUSES_JSON = "wa_last_statuses_json"
         private const val KEY_CACHE_VERSION = "web_cache_ver"
-        private const val CACHE_VERSION = 14
+        private const val CACHE_VERSION = 15
     }
 }
