@@ -354,14 +354,9 @@ class MainActivity : AppCompatActivity() {
 
         if (leftAt > 0L) {
             val awayMs = System.currentTimeMillis() - leftAt
-            // If user was away > 3 minutes, treat as a fresh app launch (NO immediate ad!)
-            if (awayMs > 180_000L) {
-                appStartedAtMs = System.currentTimeMillis()
-                return
-            }
-            // Revisit Ad ONLY for brief active-session revisit (2.5s..3m) and NEVER within 30s of app launch
+            // Revisit Ad ON after 2s away — skipped ONLY during initial 6s app launch
             val sinceLaunchMs = System.currentTimeMillis() - appStartedAtMs
-            if (sinceLaunchMs >= 30_000L && awayMs >= 2_500L && ::webView.isInitialized) {
+            if (sinceLaunchMs >= 6_000L && awayMs >= 2_000L && ::webView.isInitialized) {
                 webView.post {
                     webView.evaluateJavascript(
                         "window.__onAppRevisit && window.__onAppRevisit($awayMs);",
@@ -1300,6 +1295,6 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_TREE_URI = "wa_tree_uri"
         private const val KEY_LAST_STATUSES_JSON = "wa_last_statuses_json"
         private const val KEY_CACHE_VERSION = "web_cache_ver"
-        private const val CACHE_VERSION = 13
+        private const val CACHE_VERSION = 14
     }
 }

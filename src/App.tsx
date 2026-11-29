@@ -55,10 +55,8 @@ import { useOnlineStatus } from './hooks/useOnlineStatus';
 const PULL_THRESHOLD = 62;
 const MAX_PULL_DISTANCE = 108;
 const TAB_SWIPE_THRESHOLD = 52;
-const IDLE_FULL_AD_MS = 30_000;
-const LAUNCH_AD_GRACE_MS = 30_000;
-const MIN_FULL_AD_GAP_MS = 45_000;
-const FRESH_RELAUNCH_AWAY_MS = 180_000;
+const IDLE_FULL_AD_MS = 15_000;
+const LAUNCH_AD_GRACE_MS = 6_000;
 const TAB_ORDER: TabKey[] = ['images', 'videos', 'stickers'];
 
 export default function App() {
@@ -164,16 +162,10 @@ export default function App() {
   const isPickingWebFolderRef = useRef<boolean>(false);
   const isOnline = useOnlineStatus();
 
-  const triggerFullPageAd = useCallback((isAutoTrigger = false) => {
+  const triggerFullPageAd = useCallback(() => {
     if (backStateRef.current.showFullPageAd) return;
     const now = Date.now();
-    // NEVER show auto-triggered ads right after app launch or back-to-back
-    if (isAutoTrigger) {
-      if (now - appOpenedAtRef.current < LAUNCH_AD_GRACE_MS) return;
-      if (now - lastFullAdAtRef.current < MIN_FULL_AD_GAP_MS) return;
-    } else if (now - lastFullAdAtRef.current < 1500) {
-      return;
-    }
+    if (now - lastFullAdAtRef.current < 1500) return;
     hiddenAtRef.current = 0;
     lastFullAdAtRef.current = now;
     setAdSeed((prev) => prev + 1);
@@ -324,16 +316,12 @@ export default function App() {
     return () => window.removeEventListener('resize', updateCols);
   }, []);
 
-  // Revisit Ad — NEVER fires on app launch, NEVER after folder permission, NEVER after >3m fresh relaunch
+  // 2-Second Revisit Ad (ON) — blocked ONLY during initial 6s app launch & folder permission return
   useEffect(() => {
     window.__onAppRevisit = (awayMs: number) => {
-      if (awayMs > FRESH_RELAUNCH_AWAY_MS) {
-        appOpenedAtRef.current = Date.now();
-        return;
-      }
       if (Date.now() - appOpenedAtRef.current < LAUNCH_AD_GRACE_MS) return;
-      if (awayMs >= 2500 && !showSplash && !showPermissionPrompt) {
-        triggerFullPageAd(true);
+      if (awayMs >= 2000 && !showSplash && !showPermissionPrompt) {
+        triggerFullPageAd();
       }
     };
 
@@ -346,21 +334,16 @@ export default function App() {
         if (isPickingWebFolderRef.current) {
           isPickingWebFolderRef.current = false;
           hiddenAtRef.current = 0;
-          appOpenedAtRef.current = Date.now();
           return;
         }
         if (hiddenAtRef.current > 0) {
           const awayMs = Date.now() - hiddenAtRef.current;
           hiddenAtRef.current = 0;
-          if (awayMs > FRESH_RELAUNCH_AWAY_MS) {
-            appOpenedAtRef.current = Date.now();
-            return;
-          }
           if (Date.now() - appOpenedAtRef.current < LAUNCH_AD_GRACE_MS) {
             return;
           }
-          if (awayMs >= 2500 && !showSplash && !showPermissionPrompt) {
-            triggerFullPageAd(true);
+          if (awayMs >= 2000 && !showSplash && !showPermissionPrompt) {
+            triggerFullPageAd();
           }
         }
       }
@@ -373,7 +356,7 @@ export default function App() {
     };
   }, [showSplash, showPermissionPrompt, triggerFullPageAd]);
 
-  // 30-Second Inactivity Full-Page Ad (never interrupts launch, permission prompt, or playing videos)
+  // 15-Second Inactivity Full-Page Ad (never interrupts launch, permission prompt, or playing videos)
   useEffect(() => {
     if (showSplash || showPermissionPrompt || showFullPageAd || showExitModal || exitedScreen) return;
 
@@ -394,7 +377,7 @@ export default function App() {
           scheduleIdleAd();
           return;
         }
-        triggerFullPageAd(true);
+        triggerFullPageAd();
       }, IDLE_FULL_AD_MS);
     };
 

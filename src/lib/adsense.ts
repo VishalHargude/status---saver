@@ -9,8 +9,8 @@ export const ADSENSE_CLIENT = (
 ).trim();
 
 export const ADSENSE_SLOTS = {
-  bottom: (import.meta.env.VITE_ADSENSE_SLOT_BOTTOM || '').trim(),
-  infeed: (import.meta.env.VITE_ADSENSE_SLOT_INFEED || '').trim(),
+  bottom: (import.meta.env.VITE_ADSENSE_SLOT_BOTTOM || '7752946948').trim(),
+  infeed: (import.meta.env.VITE_ADSENSE_SLOT_INFEED || '7752946948').trim(),
   interstitial: (import.meta.env.VITE_ADSENSE_SLOT_INTERSTITIAL || '').trim(),
   exit: (import.meta.env.VITE_ADSENSE_SLOT_EXIT || '').trim(),
 };
