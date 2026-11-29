@@ -55,7 +55,7 @@ import { useOnlineStatus } from './hooks/useOnlineStatus';
 const PULL_THRESHOLD = 62;
 const MAX_PULL_DISTANCE = 108;
 const TAB_SWIPE_THRESHOLD = 52;
-const IDLE_FULL_AD_MS = 15_000;
+const IDLE_FULL_AD_MS = 30_000;
 const LAUNCH_AD_GRACE_MS = 6_000;
 const TAB_ORDER: TabKey[] = ['images', 'videos', 'stickers'];
 
@@ -383,7 +383,7 @@ export default function App() {
     };
   }, [showSplash, showPermissionPrompt, triggerFullPageAd]);
 
-  // 15-Second Inactivity Full-Page Ad (never interrupts launch, permission prompt, native ad, or playing videos)
+  // 30-Second Inactivity Full-Page Ad (shows Google AdMob or VidSaver full-page ad when idle for 30s)
   useEffect(() => {
     if (showSplash || showPermissionPrompt || showFullPageAd || showExitModal || exitedScreen) return;
 
@@ -1404,35 +1404,35 @@ export default function App() {
                 slotId={ADSENSE_SLOTS.bottom}
                 refreshKey={`bottom_${activeTab}_${adSeed}`}
                 format="horizontal"
-                minHeightClass="min-h-[48px]"
+                minHeightClass="min-h-[60px]"
                 fallback={
                   <a
                     href={bottomAd.url}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="flex h-12 items-center justify-between gap-3 px-3.5 sm:px-5 bg-white hover:bg-[#FFF9F4] transition-colors"
+                    className="flex h-[60px] items-center justify-between gap-3 px-3.5 sm:px-5 bg-white hover:bg-[#FFF9F4] transition-colors"
                   >
                     <div className="flex items-center gap-3 min-w-0">
                       <img
                         src="/assets/aistudio/Vidsaver_logo_c04caae7.JPG"
                         alt="VidSaver"
                         referrerPolicy="no-referrer"
-                        className="h-8 w-auto shrink-0 object-contain"
+                        className="h-9 w-auto shrink-0 object-contain"
                       />
                       <div className="min-w-0">
-                        <div className="flex items-center gap-1.5 text-xs font-bold text-[#1C1410] truncate">
+                        <div className="flex items-center gap-1.5 text-[13px] font-bold text-[#1C1410] truncate">
                           <span className="truncate">{bottomAd.headline}</span>
                           <span className="text-[10px] font-semibold text-[#C2410C] shrink-0">
                             · Ad
                           </span>
                         </div>
-                        <p className="text-[11px] text-[#6B5446] truncate">
+                        <p className="text-[11.5px] text-[#6B5446] truncate">
                           {bottomAd.subtitle}
                         </p>
                       </div>
                     </div>
 
-                    <span className="inline-flex items-center gap-1 min-h-[32px] px-3 rounded-lg bg-[#EA580C] text-white text-xs font-bold whitespace-nowrap shrink-0">
+                    <span className="inline-flex items-center gap-1 min-h-[34px] px-3.5 rounded-lg bg-[#EA580C] text-white text-xs font-bold whitespace-nowrap shrink-0">
                       <span>{bottomAd.cta}</span>
                       <ExternalLink className="h-3 w-3" />
                     </span>

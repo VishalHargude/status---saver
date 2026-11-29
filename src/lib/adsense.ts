@@ -11,8 +11,8 @@ export const ADSENSE_CLIENT = (
 export const ADSENSE_SLOTS = {
   bottom: (import.meta.env.VITE_ADSENSE_SLOT_BOTTOM || '7752946948').trim(),
   infeed: (import.meta.env.VITE_ADSENSE_SLOT_INFEED || '7752946948').trim(),
-  interstitial: (import.meta.env.VITE_ADSENSE_SLOT_INTERSTITIAL || '').trim(),
-  exit: (import.meta.env.VITE_ADSENSE_SLOT_EXIT || '').trim(),
+  interstitial: (import.meta.env.VITE_ADSENSE_SLOT_INTERSTITIAL || '7752946948').trim(),
+  exit: (import.meta.env.VITE_ADSENSE_SLOT_EXIT || '7752946948').trim(),
 };
 
 export function isAdSenseConfigured(slotId?: string): boolean {

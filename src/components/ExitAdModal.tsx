@@ -25,38 +25,42 @@ export const ExitAdModal: React.FC<ExitAdModalProps> = ({
       aria-labelledby="exit-dialog-title"
     >
       <div className="w-full max-w-sm overflow-hidden rounded-3xl bg-white text-[#1C1410] shadow-2xl border border-[#FED7AA]">
-        {/* Google AdSense Slot inside Exit Box (refreshes each time exit modal opens) */}
+        {/* Google Medium Rectangle Ad Slot (300×250 standard) inside Exit Box */}
         <div className="border-b border-[#F8DAC0] bg-[#FFF8F3]">
           <AdSenseSlot
             slotId={ADSENSE_SLOTS.exit}
             refreshKey={`exit_${adSeed}`}
             format="rectangle"
-            minHeightClass="min-h-[110px]"
+            minHeightClass="min-h-[250px]"
             fallback={
               <a
                 href={creative.url}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="block bg-white p-4 hover:bg-[#FFF9F4] transition-colors"
+                className="flex min-h-[250px] flex-col justify-between bg-white p-4 hover:bg-[#FFF9F4] transition-colors"
               >
                 <div className="flex items-center justify-between text-[11px] font-bold text-[#C2410C]">
                   <span>{creative.badge}</span>
                   <ExternalLink className="h-3.5 w-3.5" />
                 </div>
-                <div className="mt-2.5 flex flex-col items-start gap-2">
+                <div className="my-3 flex flex-col items-center text-center gap-2.5">
                   <img
                     src="/assets/aistudio/Vidsaver_logo_c04caae7.JPG"
                     alt="VidSaver"
                     referrerPolicy="no-referrer"
-                    className="h-9 w-auto object-contain"
+                    className="h-12 w-auto object-contain"
                   />
                   <div>
-                    <p className="text-sm font-bold text-[#1C1410]">{creative.headline}</p>
-                    <p className="mt-0.5 text-xs text-[#6B5446] leading-relaxed">
+                    <p className="text-base font-bold text-[#1C1410]">{creative.headline}</p>
+                    <p className="mt-1 text-xs text-[#6B5446] leading-relaxed">
                       {creative.subtitle}
                     </p>
                   </div>
                 </div>
+                <span className="inline-flex w-full items-center justify-center gap-1.5 min-h-[38px] rounded-xl bg-[#EA580C] text-white text-xs font-bold">
+                  <span>{creative.cta} · vidsaver.in</span>
+                  <ExternalLink className="h-3.5 w-3.5" />
+                </span>
               </a>
             }
           />

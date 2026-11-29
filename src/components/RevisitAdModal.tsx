@@ -73,14 +73,14 @@ export const RevisitAdModal: React.FC<RevisitAdModalProps> = ({
       aria-label="Full Page Sponsored Ad"
     >
       {/* Unified Bhagwa #EA580C Branding Header matching top phone strip seamlessly */}
-      <div className="flex h-[68px] shrink-0 items-center justify-between gap-3 bg-[#EA580C] text-white px-3.5 sm:px-6 pt-[env(safe-area-inset-top)]">
-        <div className="inline-flex items-center gap-3 min-w-0">
+      <div className="flex min-h-[68px] py-2 shrink-0 items-center justify-between gap-2 sm:gap-3 bg-[#EA580C] text-white px-3 sm:px-6 pt-[env(safe-area-inset-top)]">
+        <div className="inline-flex items-center gap-2.5 sm:gap-3 min-w-0 shrink-0">
           <AppLogo size="sm" variant="on-saffron" />
-          <span className="flex flex-col leading-none min-w-0">
-            <span className="text-[20px] sm:text-[22px] font-extrabold tracking-wide text-white truncate leading-tight">
+          <span className="flex flex-col justify-center">
+            <span className="text-[19px] sm:text-[22px] font-extrabold tracking-wide text-white whitespace-nowrap leading-[1.2]">
               Status Saver
             </span>
-            <span className="text-[11px] sm:text-[12px] font-medium text-white/90 truncate leading-none mt-1">
+            <span className="text-[11px] sm:text-[12px] font-medium text-white/95 whitespace-nowrap leading-[1.35] mt-0.5">
               Powered by VidSaver.in
             </span>
           </span>

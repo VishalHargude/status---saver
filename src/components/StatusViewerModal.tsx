@@ -854,33 +854,33 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
             slotId={ADSENSE_SLOTS.bottom}
             refreshKey={`viewer_bottom_${adSeed}_${viewerAdTick}_${activeIndex}`}
             format="horizontal"
-            minHeightClass="min-h-[48px]"
+            minHeightClass="min-h-[60px]"
             fallback={
               <a
                 href={viewerBottomAd.url}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="flex h-12 items-center justify-between gap-3 px-3.5 sm:px-6 bg-white hover:bg-[#FFF9F4] transition-colors"
+                className="flex h-[60px] items-center justify-between gap-3 px-3.5 sm:px-6 bg-white hover:bg-[#FFF9F4] transition-colors"
               >
                 <div className="flex items-center gap-3 min-w-0">
                   <img
                     src="/assets/aistudio/Vidsaver_logo_c04caae7.JPG"
                     alt="VidSaver"
                     referrerPolicy="no-referrer"
-                    className="h-7 sm:h-8 w-auto shrink-0 object-contain"
+                    className="h-9 w-auto shrink-0 object-contain"
                   />
                   <div className="min-w-0">
-                    <div className="flex items-center gap-1.5 text-xs font-bold text-[#1C1410] truncate">
+                    <div className="flex items-center gap-1.5 text-[13px] font-bold text-[#1C1410] truncate">
                       <span className="truncate">{viewerBottomAd.headline}</span>
                       <span className="text-[10px] font-semibold text-[#C2410C] shrink-0">· Ad</span>
                     </div>
-                    <p className="text-[11px] text-[#6B5446] truncate">
+                    <p className="text-[11.5px] text-[#6B5446] truncate">
                       {viewerBottomAd.subtitle}
                     </p>
                   </div>
                 </div>
 
-                <span className="inline-flex items-center gap-1 min-h-[30px] px-3 rounded-lg bg-[#EA580C] text-white text-xs font-bold whitespace-nowrap shrink-0">
+                <span className="inline-flex items-center gap-1 min-h-[34px] px-3.5 rounded-lg bg-[#EA580C] text-white text-xs font-bold whitespace-nowrap shrink-0">
                   <span>{viewerBottomAd.cta}</span>
                   <ExternalLink className="h-3 w-3" />
                 </span>
