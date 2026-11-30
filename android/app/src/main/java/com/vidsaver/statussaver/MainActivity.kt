@@ -56,6 +56,7 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.InputStream
 import java.util.concurrent.Executors
+import java.util.concurrent.Semaphore
 
 /**
  * Status Saver — Ultra-Fast Native Android Standalone APK
@@ -80,6 +81,7 @@ class MainActivity : AppCompatActivity() {
 
     private val prefs by lazy { getSharedPreferences("status_saver_prefs", MODE_PRIVATE) }
     private val ioExecutor = Executors.newFixedThreadPool(4)
+    private val videoThumbSemaphore = Semaphore(2)
 
     private val appUrl = "https://status.vidsaver.in"
     private val fallbackAppUrl = "https://status-saver-bxgq.vercel.app"
@@ -100,6 +102,8 @@ class MainActivity : AppCompatActivity() {
     private var isNativeBannerLoaded: Boolean = false
     @Volatile
     private var isLoadingBanner: Boolean = false
+    private var bannerRetryCount: Int = 0
+    private var interstitialRetryCount: Int = 0
     private var bannerHeightPx: Int = 0
 
     @Volatile
@@ -408,15 +412,22 @@ class MainActivity : AppCompatActivity() {
                 object : InterstitialAdLoadCallback() {
                     override fun onAdLoaded(ad: InterstitialAd) {
                         isLoadingInterstitial = false
+                        interstitialRetryCount = 0
                         interstitialAd = ad
                     }
 
                     override fun onAdFailedToLoad(loadAdError: LoadAdError) {
                         isLoadingInterstitial = false
                         interstitialAd = null
-                        // Retry automatically after 25s
+                        interstitialRetryCount += 1
+                        // Fast retry (6s -> 12s -> 20s) so real Google AdMob Interstitial is always ready
+                        val retryDelayMs = when {
+                            interstitialRetryCount <= 2 -> 6_000L
+                            interstitialRetryCount <= 5 -> 12_000L
+                            else -> 20_000L
+                        }
                         if (::rootLayout.isInitialized) {
-                            rootLayout.postDelayed({ loadInterstitialAd() }, 25_000L)
+                            rootLayout.postDelayed({ loadInterstitialAd() }, retryDelayMs)
                         }
                     }
                 }
@@ -483,8 +494,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun setBannerContainerExpanded(expanded: Boolean) {
         val lp = adBannerContainer.layoutParams as? LinearLayout.LayoutParams ?: return
-        val targetHeight = if (expanded) bannerHeightPx else 0
-        adBannerContainer.minimumHeight = targetHeight
+        val targetHeight = if (expanded) LinearLayout.LayoutParams.WRAP_CONTENT else 0
+        adBannerContainer.minimumHeight = if (expanded) bannerHeightPx else 0
         adBannerContainer.visibility = if (expanded) View.VISIBLE else View.GONE
         if (lp.height != targetHeight) {
             lp.height = targetHeight
@@ -493,82 +504,88 @@ class MainActivity : AppCompatActivity() {
         adBannerContainer.requestLayout()
     }
 
-    private fun loadNativeBottomBanner() {
+    private fun loadNativeBottomBanner(useStandardFallbackSize: Boolean = false) {
         if (isFinishing || isDestroyed || isLoadingBanner || isNativeBannerLoaded) return
         isLoadingBanner = true
-        try {
-            val density = resources.displayMetrics.density
-            val widthPx = resources.displayMetrics.widthPixels
-            val adWidthDp = maxOf(320, (widthPx / density).toInt())
-            val adaptiveSize =
-                AdSize.getCurrentOrientationAnchoredAdaptiveBannerAdSize(this, adWidthDp)
-            val measuredBannerPx = adaptiveSize.getHeightInPixels(this)
-            bannerHeightPx = maxOf((52 * density).toInt(), measuredBannerPx)
-
-            // Reserve exact adaptive height BEFORE loadAd() so AdMob SDK never reports 0dp space
-            setBannerContainerExpanded(true)
-            notifyWebBannerState(true)
-
-            val existing = adView
-            if (existing != null) {
-                adBannerContainer.post {
-                    if (!isFinishing && !isDestroyed) {
-                        existing.loadAd(AdRequest.Builder().build())
-                    }
-                }
-                return
+        // Wait for layout pass so adBannerContainer has its true measured width on screen
+        adBannerContainer.post {
+            if (isFinishing || isDestroyed || isNativeBannerLoaded) {
+                isLoadingBanner = false
+                return@post
             }
+            try {
+                val density = resources.displayMetrics.density
+                val measuredWidthPx =
+                    if (adBannerContainer.width > 0) adBannerContainer.width
+                    else resources.displayMetrics.widthPixels
+                val adWidthDp = maxOf(320, (measuredWidthPx / density).toInt())
 
-            val banner = AdView(this).apply {
-                adUnitId = ADMOB_BOTTOM_BANNER_ID
-                setAdSize(adaptiveSize)
-                adListener = object : AdListener() {
-                    override fun onAdLoaded() {
-                        isLoadingBanner = false
-                        isNativeBannerLoaded = true
-                        setBannerContainerExpanded(true)
-                        notifyWebBannerState(true)
-                    }
+                val chosenSize = if (useStandardFallbackSize) {
+                    AdSize.BANNER
+                } else {
+                    AdSize.getCurrentOrientationAnchoredAdaptiveBannerAdSize(this, adWidthDp)
+                }
+                val measuredBannerPx = chosenSize.getHeightInPixels(this)
+                bannerHeightPx = maxOf((50 * density).toInt(), measuredBannerPx)
 
-                    override fun onAdFailedToLoad(adError: LoadAdError) {
-                        isLoadingBanner = false
-                        if (!isNativeBannerLoaded) {
-                            setBannerContainerExpanded(false)
-                            notifyWebBannerState(false)
-                            // Retry automatically after 18s until AdMob fills
-                            if (::rootLayout.isInitialized) {
-                                rootLayout.postDelayed({
-                                    if (!isNativeBannerLoaded && !isLoadingBanner) {
-                                        loadNativeBottomBanner()
-                                    }
-                                }, 18_000L)
+                // Keep container visible at exact banner height BEFORE loadAd() so AdMob never rejects 0dp space
+                setBannerContainerExpanded(true)
+                notifyWebBannerState(true)
+
+                // Recreate AdView cleanly if switching ad size on fallback retry
+                adView?.destroy()
+                adView = null
+
+                val banner = AdView(this).apply {
+                    adUnitId = ADMOB_BOTTOM_BANNER_ID
+                    setAdSize(chosenSize)
+                    adListener = object : AdListener() {
+                        override fun onAdLoaded() {
+                            isLoadingBanner = false
+                            isNativeBannerLoaded = true
+                            bannerRetryCount = 0
+                            setBannerContainerExpanded(true)
+                            notifyWebBannerState(true)
+                        }
+
+                        override fun onAdFailedToLoad(adError: LoadAdError) {
+                            isLoadingBanner = false
+                            if (!isNativeBannerLoaded) {
+                                bannerRetryCount += 1
+                                setBannerContainerExpanded(false)
+                                notifyWebBannerState(false)
+                                // Alternate between Adaptive Banner and standard 320x50 Banner on retry
+                                val nextUseStandard = (bannerRetryCount % 2 == 1)
+                                val retryDelayMs = if (bannerRetryCount <= 3) 8_000L else 18_000L
+                                if (::rootLayout.isInitialized) {
+                                    rootLayout.postDelayed({
+                                        if (!isNativeBannerLoaded && !isLoadingBanner) {
+                                            loadNativeBottomBanner(useStandardFallbackSize = nextUseStandard)
+                                        }
+                                    }, retryDelayMs)
+                                }
                             }
                         }
                     }
                 }
-            }
 
-            adView = banner
-            adBannerContainer.removeAllViews()
-            adBannerContainer.addView(
-                banner,
-                FrameLayout.LayoutParams(
-                    FrameLayout.LayoutParams.MATCH_PARENT,
-                    bannerHeightPx,
-                    Gravity.CENTER
+                adView = banner
+                adBannerContainer.removeAllViews()
+                adBannerContainer.addView(
+                    banner,
+                    FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.WRAP_CONTENT,
+                        FrameLayout.LayoutParams.WRAP_CONTENT,
+                        Gravity.CENTER
+                    )
                 )
-            )
-            // Post loadAd so AdView is measured at full adaptive width & height before requesting ad
-            adBannerContainer.post {
-                if (!isFinishing && !isDestroyed) {
-                    banner.loadAd(AdRequest.Builder().build())
-                }
+                banner.loadAd(AdRequest.Builder().build())
+            } catch (_: Exception) {
+                isLoadingBanner = false
+                isNativeBannerLoaded = false
+                setBannerContainerExpanded(false)
+                notifyWebBannerState(false)
             }
-        } catch (_: Exception) {
-            isLoadingBanner = false
-            isNativeBannerLoaded = false
-            setBannerContainerExpanded(false)
-            notifyWebBannerState(false)
         }
     }
 
@@ -804,7 +821,7 @@ class MainActivity : AppCompatActivity() {
 
             if (bitmap != null) {
                 FileOutputStream(cacheFile).use { out ->
-                    bitmap.compress(Bitmap.CompressFormat.JPEG, 76, out)
+                    bitmap.compress(Bitmap.CompressFormat.JPEG, 72, out)
                 }
                 bitmap.recycle()
                 return WebResourceResponse("image/jpeg", "UTF-8", 200, "OK", headers, FileInputStream(cacheFile))
@@ -822,34 +839,38 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun extractVideoThumbnail(fileUri: Uri): Bitmap? {
-        val retriever = MediaMetadataRetriever()
+        // 1. Try Android OS instant pre-cached document thumbnail first (~5ms, zero decoder lag!)
         try {
+            val sysThumb = DocumentsContract.getDocumentThumbnail(
+                contentResolver,
+                fileUri,
+                Point(320, 420),
+                null
+            )
+            if (sysThumb != null) return scaleDown(sysThumb, 320)
+        } catch (_: Exception) {
+            // Fall through to MediaMetadataRetriever
+        }
+
+        // 2. Limit concurrent heavy MediaMetadataRetriever video decoders to max 2 so scrolling never lags
+        videoThumbSemaphore.acquire()
+        val retriever = MediaMetadataRetriever()
+        return try {
             contentResolver.openFileDescriptor(fileUri, "r")?.use { pfd ->
                 retriever.setDataSource(pfd.fileDescriptor)
                 val frame = retriever.getFrameAtTime(500_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
                     ?: retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
                     ?: retriever.frameAtTime
-                if (frame != null) return scaleDown(frame, 480)
+                frame?.let { scaleDown(it, 320) }
             }
         } catch (_: Exception) {
-            // Fallback below
+            null
         } finally {
             try {
                 retriever.release()
             } catch (_: Exception) {
             }
-        }
-
-        return try {
-            val sysThumb = DocumentsContract.getDocumentThumbnail(
-                contentResolver,
-                fileUri,
-                Point(360, 480),
-                null
-            )
-            sysThumb?.let { scaleDown(it, 480) }
-        } catch (_: Exception) {
-            null
+            videoThumbSemaphore.release()
         }
     }
 
@@ -857,7 +878,7 @@ class MainActivity : AppCompatActivity() {
         return try {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             contentResolver.openInputStream(fileUri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
-            val sampleSize = calculateInSampleSize(bounds.outWidth, bounds.outHeight, 320, 440)
+            val sampleSize = calculateInSampleSize(bounds.outWidth, bounds.outHeight, 280, 380)
             val opts = BitmapFactory.Options().apply {
                 inSampleSize = sampleSize
                 inPreferredConfig = Bitmap.Config.RGB_565
@@ -1311,6 +1332,6 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_TREE_URI = "wa_tree_uri"
         private const val KEY_LAST_STATUSES_JSON = "wa_last_statuses_json"
         private const val KEY_CACHE_VERSION = "web_cache_ver"
-        private const val CACHE_VERSION = 15
+        private const val CACHE_VERSION = 16
     }
 }

@@ -48,6 +48,23 @@ function openDB(): Promise<IDBDatabase> {
   });
 }
 
+export async function getAllSavedStatusIds(): Promise<string[]> {
+  try {
+    const db = await openDB();
+    return await new Promise((resolve, reject) => {
+      const tx = db.transaction(STATUS_STORE, 'readonly');
+      const req = tx.objectStore(STATUS_STORE).getAllKeys();
+      req.onsuccess = () => {
+        const keys = (req.result as IDBValidKey[]) || [];
+        resolve(keys.map((k) => String(k)));
+      };
+      req.onerror = () => reject(req.error);
+    });
+  } catch {
+    return [];
+  }
+}
+
 export async function getAllSavedStatuses(): Promise<StatusItem[]> {
   try {
     const db = await openDB();

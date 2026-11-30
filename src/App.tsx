@@ -22,7 +22,7 @@ import {
 } from 'lucide-react';
 import { StatusItem, TabKey } from './types';
 import {
-  getAllSavedStatuses,
+  getAllSavedStatusIds,
   getWhatsAppFolderHandle,
   putSavedStatus,
   saveWhatsAppFolderHandle,
@@ -73,7 +73,7 @@ export default function App() {
     if (window.innerWidth >= 640) return 3;
     return 2;
   });
-  const [savedItems, setSavedItems] = useState<StatusItem[]>([]);
+  const [savedIds, setSavedIds] = useState<string[]>([]);
   const [viewedStatuses, setViewedStatuses] = useState<StatusItem[]>(() => {
     if (typeof window === 'undefined') return [];
     return readNativeAndroidStatuses() ?? [];
@@ -245,12 +245,12 @@ export default function App() {
   useEffect(() => {
     let active = true;
     (async () => {
-      const [stored, savedHandle] = await Promise.all([
-        getAllSavedStatuses(),
+      const [storedIds, savedHandle] = await Promise.all([
+        getAllSavedStatusIds(),
         getWhatsAppFolderHandle(),
       ]);
       if (!active) return;
-      setSavedItems(stored);
+      setSavedIds(storedIds);
       if (savedHandle) {
         setWaFolderHandle(savedHandle);
       }
@@ -276,7 +276,6 @@ export default function App() {
   useEffect(() => {
     const refreshLiveStatuses = () => {
       if (document.visibilityState === 'visible') {
-        getAllSavedStatuses().then((items) => setSavedItems(items));
         void syncRealtimeStatuses(waFolderHandle, false);
       }
     };
@@ -812,7 +811,7 @@ export default function App() {
     [showToast]
   );
 
-  const savedIdSet = useMemo(() => new Set(savedItems.map((item) => item.id)), [savedItems]);
+  const savedIdSet = useMemo(() => new Set(savedIds), [savedIds]);
 
   // Pre-compute all 3 tabs so the 3-pane ViewPager glides smoothly with ZERO sudden jump
   const itemsByTab = useMemo<Record<TabKey, StatusItem[]>>(
@@ -867,19 +866,19 @@ export default function App() {
       setSavingId(item.id);
       try {
         const { blob, filename } = await saveItemToGallery(item);
+        const hasNativeSave = Boolean(
+          typeof window !== 'undefined' && window.AndroidStatusBridge?.saveStatusToGallery
+        );
+        const storageBlob = hasNativeSave ? new Blob([], { type: item.mimeType }) : blob;
         const savedCopy: StatusItem = {
           ...item,
           name: filename,
           size: blob.size || item.size,
           savedAt: Date.now(),
           savedToGallery: true,
-          blob,
         };
-        await putSavedStatus(savedCopy, blob);
-        setSavedItems((prev) => {
-          const filtered = prev.filter((x) => x.id !== savedCopy.id);
-          return [savedCopy, ...filtered];
-        });
+        await putSavedStatus(savedCopy, storageBlob);
+        setSavedIds((prev) => (prev.includes(savedCopy.id) ? prev : [savedCopy.id, ...prev]));
         showToast(`Saved: ${filename}`);
       } catch {
         showToast('Could not save right now.');
@@ -1198,7 +1197,7 @@ export default function App() {
       </div>
 
       {/* Silky GPU-Accelerated Pull-to-Refresh Indicator + True 3-Pane ViewPager */}
-      <div className="relative flex-1 flex flex-col overflow-x-hidden">
+      <div className="relative flex-1 flex flex-col overflow-x-hidden touch-pan-y">
         {/* Smooth Floating Refresh Pill */}
         <div
           ref={pullPillRef}
@@ -1337,50 +1336,59 @@ export default function App() {
                                 ))}
                               </div>
 
-                              {/* Full-width 2-Line Inline Ad Strip — exact 60px banner size matching bottom AdMob ad strip */}
-                              {showInlineAd && (
-                                <div className="-mx-1.5 sm:mx-0 overflow-hidden sm:rounded-xl border-y sm:border border-[#F5D4BC] bg-white shadow-2xs">
-                                  <AdSenseSlot
-                                    slotId={ADSENSE_SLOTS.infeed}
-                                    refreshKey={`infeed_${tabKey}_${chunkIdx}_${adSeed}`}
-                                    format="horizontal"
-                                    minHeightClass="min-h-[60px]"
-                                    fallback={
-                                      <a
-                                        href={inlineAd.url}
-                                        target="_blank"
-                                        rel="noopener noreferrer"
-                                        className="flex h-[60px] items-center justify-between gap-3 px-3.5 sm:px-4 hover:bg-[#FFF9F4] transition-colors"
-                                      >
-                                        <div className="flex items-center gap-3 min-w-0">
-                                          <img
-                                            src="/assets/aistudio/Vidsaver_logo_c04caae7.JPG"
-                                            alt="VidSaver"
-                                            referrerPolicy="no-referrer"
-                                            className="h-9 w-auto shrink-0 object-contain"
-                                          />
-                                          <div className="min-w-0">
-                                            <div className="flex items-center gap-1.5 text-[13px] font-bold text-[#1C1410] truncate">
-                                              <span className="truncate">{inlineAd.headline}</span>
-                                              <span className="text-[10px] font-semibold text-[#C2410C] shrink-0">
-                                                · Ad
-                                              </span>
-                                            </div>
-                                            <p className="text-[11.5px] text-[#6B5446] truncate">
-                                              {inlineAd.subtitle}
-                                            </p>
-                                          </div>
+                              {/* Full-width 2-Line Inline Horizontal Ad Strip — exact 60px banner size matching bottom AdMob strip */}
+                              {showInlineAd && (() => {
+                                const fallbackStrip = (
+                                  <a
+                                    href={inlineAd.url}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="flex h-[60px] items-center justify-between gap-3 px-3.5 sm:px-4 hover:bg-[#FFF9F4] transition-colors"
+                                  >
+                                    <div className="flex items-center gap-3 min-w-0">
+                                      <img
+                                        src="/assets/aistudio/Vidsaver_logo_c04caae7.JPG"
+                                        alt="VidSaver"
+                                        referrerPolicy="no-referrer"
+                                        className="h-9 w-auto shrink-0 object-contain"
+                                      />
+                                      <div className="min-w-0">
+                                        <div className="flex items-center gap-1.5 text-[13px] font-bold text-[#1C1410] truncate">
+                                          <span className="truncate">{inlineAd.headline}</span>
+                                          <span className="text-[10px] font-semibold text-[#C2410C] shrink-0">
+                                            · Ad
+                                          </span>
                                         </div>
+                                        <p className="text-[11.5px] text-[#6B5446] truncate">
+                                          {inlineAd.subtitle}
+                                        </p>
+                                      </div>
+                                    </div>
 
-                                        <span className="inline-flex items-center gap-1 min-h-[34px] px-3.5 rounded-lg bg-[#EA580C] text-white text-xs font-bold whitespace-nowrap shrink-0">
-                                          <span>{inlineAd.cta}</span>
-                                          <ExternalLink className="h-3 w-3" />
-                                        </span>
-                                      </a>
-                                    }
-                                  />
-                                </div>
-                              )}
+                                    <span className="inline-flex items-center gap-1 min-h-[34px] px-3.5 rounded-lg bg-[#EA580C] text-white text-xs font-bold whitespace-nowrap shrink-0">
+                                      <span>{inlineAd.cta}</span>
+                                      <ExternalLink className="h-3 w-3" />
+                                    </span>
+                                  </a>
+                                );
+                                // Cap live AdSense iframes to active tab's first 3 strips to guarantee 100% lag-free scrolling
+                                const useLiveAdSlot = isPaneActive && chunkIdx < 3;
+                                return (
+                                  <div className="-mx-1.5 sm:mx-0 overflow-hidden sm:rounded-xl border-y sm:border border-[#F5D4BC] bg-white shadow-2xs">
+                                    {useLiveAdSlot ? (
+                                      <AdSenseSlot
+                                        slotId={ADSENSE_SLOTS.infeed}
+                                        refreshKey={`infeed_${tabKey}_${chunkIdx}`}
+                                        format="auto"
+                                        minHeightClass="min-h-[60px]"
+                                        fallback={fallbackStrip}
+                                      />
+                                    ) : (
+                                      fallbackStrip
+                                    )}
+                                  </div>
+                                );
+                              })()}
                             </React.Fragment>
                           );
                         })}
