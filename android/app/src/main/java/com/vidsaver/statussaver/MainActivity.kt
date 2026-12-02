@@ -110,6 +110,8 @@ class MainActivity : AppCompatActivity() {
     private var cachedStatusesJson: String = "[]"
     @Volatile
     private var lastPushedStatusesJson: String = ""
+    @Volatile
+    private var isTrustedOriginLoaded: Boolean = true
 
     private val folderPicker = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -133,6 +135,12 @@ class MainActivity : AppCompatActivity() {
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Integrity check: refuse to run if repackaged/cloned under a tampered application ID
+        if (packageName != EXPECTED_PACKAGE_NAME) {
+            finishAffinity()
+            return
+        }
+        WebView.setWebContentsDebuggingEnabled(false)
         appStartedAtMs = System.currentTimeMillis()
         // Hydrate last known status list immediately so app launches straight into content with zero flash
         cachedStatusesJson = prefs.getString(KEY_LAST_STATUSES_JSON, "[]") ?: "[]"
@@ -230,11 +238,18 @@ class MainActivity : AppCompatActivity() {
             domStorageEnabled = true
             databaseEnabled = true
             mediaPlaybackRequiresUserGesture = false
-            allowFileAccess = true
+            allowFileAccess = false
             allowContentAccess = true
+            @Suppress("DEPRECATION")
+            allowFileAccessFromFileURLs = false
+            @Suppress("DEPRECATION")
+            allowUniversalAccessFromFileURLs = false
             loadsImagesAutomatically = true
             cacheMode = WebSettings.LOAD_DEFAULT
             mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                safeBrowsingEnabled = true
+            }
             // Clean Chrome Mobile UA so Google AdSense serves responsive ads cleanly
             userAgentString = userAgentString.replace("; wv)", ")")
         }
@@ -260,13 +275,28 @@ class MainActivity : AppCompatActivity() {
             ): Boolean {
                 // Allow Google AdSense and embedded ad sub-frames to load cleanly inside WebView
                 if (request?.isForMainFrame == false) return false
-                val uri = request?.url ?: return false
-                if (uri.host == appHost || uri.host == fallbackHost) return false
+                val uri = request?.url ?: return true
+                val scheme = uri.scheme?.lowercase() ?: return true
+                // Only allow trusted HTTPS app hosts inside the main WebView frame
+                if (scheme == "https" && (uri.host == appHost || uri.host == fallbackHost)) {
+                    return false
+                }
+                // Strictly allow only safe http/https external links (block javascript:, file:, content:, intent:)
+                if (scheme != "https" && scheme != "http") {
+                    return true
+                }
                 return try {
                     startActivity(Intent(Intent.ACTION_VIEW, uri))
                     true
                 } catch (_: Exception) {
-                    false
+                    true
+                }
+            }
+
+            override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                super.onPageStarted(view, url, favicon)
+                if (!url.isNullOrBlank() && (url.startsWith("http://") || url.startsWith("https://"))) {
+                    isTrustedOriginLoaded = isTrustedAppUrl(url)
                 }
             }
 
@@ -300,8 +330,11 @@ class MainActivity : AppCompatActivity() {
 
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
-                pushStatusesAsync()
-                notifyWebBannerState(isNativeBannerLoaded || isLoadingBanner)
+                isTrustedOriginLoaded = isTrustedAppUrl(url)
+                if (isTrustedOriginLoaded) {
+                    pushStatusesAsync()
+                    notifyWebBannerState(isNativeBannerLoaded || isLoadingBanner)
+                }
             }
         }
 
@@ -494,8 +527,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun setBannerContainerExpanded(expanded: Boolean) {
         val lp = adBannerContainer.layoutParams as? LinearLayout.LayoutParams ?: return
-        val targetHeight = if (expanded) LinearLayout.LayoutParams.WRAP_CONTENT else 0
-        adBannerContainer.minimumHeight = if (expanded) bannerHeightPx else 0
+        val targetHeight = if (expanded) bannerHeightPx else 0
+        adBannerContainer.minimumHeight = targetHeight
         adBannerContainer.visibility = if (expanded) View.VISIBLE else View.GONE
         if (lp.height != targetHeight) {
             lp.height = targetHeight
@@ -526,9 +559,9 @@ class MainActivity : AppCompatActivity() {
                     AdSize.getCurrentOrientationAnchoredAdaptiveBannerAdSize(this, adWidthDp)
                 }
                 val measuredBannerPx = chosenSize.getHeightInPixels(this)
-                bannerHeightPx = maxOf((50 * density).toInt(), measuredBannerPx)
+                bannerHeightPx = maxOf((52 * density).toInt(), measuredBannerPx)
 
-                // Keep container visible at exact banner height BEFORE loadAd() so AdMob never rejects 0dp space
+                // Reserve exact pixel height BEFORE attaching AdView so AdMob NEVER sees 0x0 dp!
                 setBannerContainerExpanded(true)
                 notifyWebBannerState(true)
 
@@ -574,12 +607,17 @@ class MainActivity : AppCompatActivity() {
                 adBannerContainer.addView(
                     banner,
                     FrameLayout.LayoutParams(
-                        FrameLayout.LayoutParams.WRAP_CONTENT,
-                        FrameLayout.LayoutParams.WRAP_CONTENT,
+                        FrameLayout.LayoutParams.MATCH_PARENT,
+                        bannerHeightPx,
                         Gravity.CENTER
                     )
                 )
-                banner.loadAd(AdRequest.Builder().build())
+                // Post loadAd AFTER addView so banner itself is laid out with full width x bannerHeightPx
+                banner.post {
+                    if (!isFinishing && !isDestroyed && adView === banner) {
+                        banner.loadAd(AdRequest.Builder().build())
+                    }
+                }
             } catch (_: Exception) {
                 isLoadingBanner = false
                 isNativeBannerLoaded = false
@@ -803,7 +841,8 @@ class MainActivity : AppCompatActivity() {
         )
         return try {
             val encoded = url.removePrefix(thumbPrefix)
-            val fileUri = Uri.parse(Uri.decode(encoded))
+            val fileUri = resolveSourceUri(url)
+                ?: return WebResourceResponse("text/plain", "UTF-8", 403, "Forbidden", headers, ByteArrayInputStream(ByteArray(0)))
             val thumbDir = File(cacheDir, "status_thumbs_v3").apply { mkdirs() }
             val cacheKey = encoded.hashCode().toString()
             val cacheFile = File(thumbDir, "$cacheKey.jpg")
@@ -897,7 +936,7 @@ class MainActivity : AppCompatActivity() {
         requestHeaders: Map<String, String>?
     ): WebResourceResponse? {
         return try {
-            val fileUri = Uri.parse(Uri.decode(url.removePrefix(mediaPrefix)))
+            val fileUri = resolveSourceUri(url) ?: return null
             val rawMime = contentResolver.getType(fileUri)
             val mime = if (!rawMime.isNullOrBlank() && rawMime != "application/octet-stream") {
                 rawMime
@@ -1023,13 +1062,55 @@ class MainActivity : AppCompatActivity() {
         return inSampleSize
     }
 
+    private fun isTrustedAppUrl(url: String?): Boolean {
+        if (url.isNullOrBlank()) return false
+        val uri = try {
+            Uri.parse(url)
+        } catch (_: Exception) {
+            return false
+        }
+        val host = uri.host?.lowercase() ?: return false
+        return uri.scheme.equals("https", ignoreCase = true) &&
+            (host == appHost || host == "www.$appHost" || host == fallbackHost)
+    }
+
+    private fun sanitizeFilename(rawName: String, fallbackExt: String = "jpg"): String {
+        val base = rawName
+            .substringAfterLast('/')
+            .substringAfterLast('\\')
+            .replace("..", "_")
+            .replace(Regex("[^a-zA-Z0-9._-]"), "_")
+            .trimStart('.')
+            .take(120)
+        return if (base.isBlank()) "status_${System.currentTimeMillis()}.$fallbackExt" else base
+    }
+
+    /**
+     * Strictly confines all media/thumbnail reads to the user's persisted WhatsApp SAF folder URI.
+     * Blocks arbitrary content://, file://, or out-of-tree URI access.
+     */
     private fun resolveSourceUri(virtualUrl: String): Uri? {
         val rawEncoded = when {
             virtualUrl.startsWith(mediaPrefix) -> virtualUrl.removePrefix(mediaPrefix)
             virtualUrl.startsWith(thumbPrefix) -> virtualUrl.removePrefix(thumbPrefix)
             else -> return null
         }
-        return Uri.parse(Uri.decode(rawEncoded))
+        val decodedUri = try {
+            Uri.parse(Uri.decode(rawEncoded))
+        } catch (_: Exception) {
+            return null
+        }
+        if (decodedUri.scheme != "content" || decodedUri.authority != "com.android.externalstorage.documents") {
+            return null
+        }
+        val savedTree = prefs.getString(KEY_TREE_URI, null) ?: return null
+        return try {
+            val expectedTreeId = DocumentsContract.getTreeDocumentId(Uri.parse(savedTree))
+            val actualTreeId = DocumentsContract.getTreeDocumentId(decodedUri)
+            if (expectedTreeId == actualTreeId) decodedUri else null
+        } catch (_: Exception) {
+            null
+        }
     }
 
     /**
@@ -1088,7 +1169,8 @@ class MainActivity : AppCompatActivity() {
     private fun saveMediaToGallery(virtualUrl: String, filename: String, mimeType: String): Boolean {
         return try {
             val sourceUri = resolveSourceUri(virtualUrl) ?: return false
-            val effectiveMime = resolveNormalizedMime(filename, mimeType)
+            val safeName = sanitizeFilename(filename)
+            val effectiveMime = resolveNormalizedMime(safeName, mimeType)
             val isVideo = effectiveMime.startsWith("video/")
 
             val primaryCollection = if (isVideo) {
@@ -1106,7 +1188,7 @@ class MainActivity : AppCompatActivity() {
             }
 
             val values = ContentValues().apply {
-                put(MediaStore.MediaColumns.DISPLAY_NAME, filename)
+                put(MediaStore.MediaColumns.DISPLAY_NAME, safeName)
                 put(MediaStore.MediaColumns.MIME_TYPE, effectiveMime)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     val dir = if (isVideo) Environment.DIRECTORY_MOVIES else Environment.DIRECTORY_PICTURES
@@ -1120,7 +1202,7 @@ class MainActivity : AppCompatActivity() {
             // Fallback to Downloads/Status Saver on Android 10+ if OEM MediaStore rejects Movies/Pictures
             if (destUri == null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 val fallbackValues = ContentValues().apply {
-                    put(MediaStore.MediaColumns.DISPLAY_NAME, filename)
+                    put(MediaStore.MediaColumns.DISPLAY_NAME, safeName)
                     put(MediaStore.MediaColumns.MIME_TYPE, effectiveMime)
                     put(MediaStore.MediaColumns.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/Status Saver")
                     put(MediaStore.MediaColumns.IS_PENDING, 1)
@@ -1159,10 +1241,14 @@ class MainActivity : AppCompatActivity() {
     ): Boolean {
         return try {
             val sourceUri = resolveSourceUri(virtualUrl) ?: return false
-            val effectiveMime = resolveNormalizedMime(filename, mimeType)
-            val safeFileName = filename.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+            val safeFileName = sanitizeFilename(filename)
+            val effectiveMime = resolveNormalizedMime(safeFileName, mimeType)
             val shareDir = File(cacheDir, "shared_statuses").apply { mkdirs() }
             val tempFile = File(shareDir, safeFileName)
+            // Enforce strict canonical path confinement inside shared_statuses directory
+            if (!tempFile.canonicalPath.startsWith(shareDir.canonicalPath + File.separator)) {
+                return false
+            }
 
             var copiedBytes = 0L
             FileOutputStream(tempFile).use { output ->
@@ -1274,33 +1360,38 @@ class MainActivity : AppCompatActivity() {
 
     inner class StatusBridge {
         @JavascriptInterface
-        fun hasFolderPermission(): Boolean = hasPersistedPermission()
+        fun hasFolderPermission(): Boolean = isTrustedOriginLoaded && hasPersistedPermission()
 
         @JavascriptInterface
-        fun getStatusesJson(): String = cachedStatusesJson
+        fun getStatusesJson(): String = if (isTrustedOriginLoaded) cachedStatusesJson else "[]"
 
         @JavascriptInterface
         fun requestFolderPermission() {
+            if (!isTrustedOriginLoaded) return
             runOnUiThread { openWhatsAppStatusesPermission() }
         }
 
         @JavascriptInterface
         fun refreshStatuses() {
+            if (!isTrustedOriginLoaded) return
             pushStatusesAsync(force = true)
         }
 
         @JavascriptInterface
         fun setFullscreenMode(enabled: Boolean) {
+            if (!isTrustedOriginLoaded) return
             runOnUiThread { applyFullscreenMode(enabled) }
         }
 
         @JavascriptInterface
         fun exitApp() {
+            if (!isTrustedOriginLoaded) return
             runOnUiThread { finishAffinity() }
         }
 
         @JavascriptInterface
         fun saveStatusToGallery(virtualUrl: String, filename: String, mimeType: String): Boolean {
+            if (!isTrustedOriginLoaded) return false
             return saveMediaToGallery(virtualUrl, filename, mimeType)
         }
 
@@ -1311,12 +1402,14 @@ class MainActivity : AppCompatActivity() {
             mimeType: String,
             whatsappOnly: Boolean
         ): Boolean {
+            if (!isTrustedOriginLoaded) return false
             return shareMediaNatively(virtualUrl, filename, mimeType, whatsappOnly)
         }
 
         @JavascriptInterface
         fun shareAppLink(title: String, text: String): Boolean {
-            return shareAppLinkNatively(title, text)
+            if (!isTrustedOriginLoaded) return false
+            return shareAppLinkNatively(title.take(80), text.take(400))
         }
 
         @JavascriptInterface
@@ -1327,11 +1420,12 @@ class MainActivity : AppCompatActivity() {
     }
 
     companion object {
+        private const val EXPECTED_PACKAGE_NAME = "com.vidsaver.statussaver"
         private const val ADMOB_BOTTOM_BANNER_ID = "ca-app-pub-9124179274908260/9392729034"
         private const val ADMOB_INTERSTITIAL_ID = "ca-app-pub-9124179274908260/1690653780"
         private const val KEY_TREE_URI = "wa_tree_uri"
         private const val KEY_LAST_STATUSES_JSON = "wa_last_statuses_json"
         private const val KEY_CACHE_VERSION = "web_cache_ver"
-        private const val CACHE_VERSION = 16
+        private const val CACHE_VERSION = 18
     }
 }
