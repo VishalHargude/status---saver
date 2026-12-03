@@ -163,7 +163,24 @@ export default function App() {
   const isShowingNativeAdRef = useRef<boolean>(false);
   const isOnline = useOnlineStatus();
 
+  // Hide native bottom banner cleanly while splash, permission modal, exit popup, or 5s full-page ad is active
+  useEffect(() => {
+    const bridge = typeof window !== 'undefined' ? window.AndroidStatusBridge : undefined;
+    bridge?.setBottomBannerSuppressed?.(
+      showSplash || showPermissionPrompt || showFullPageAd || showExitModal
+    );
+  }, [showSplash, showPermissionPrompt, showFullPageAd, showExitModal]);
+
   const triggerFullPageAd = useCallback(() => {
+    const bridge = typeof window !== 'undefined' ? window.AndroidStatusBridge : undefined;
+    if (
+      isShowingNativeAdRef.current &&
+      bridge &&
+      typeof bridge.isInterstitialShowing === 'function' &&
+      !bridge.isInterstitialShowing()
+    ) {
+      isShowingNativeAdRef.current = false;
+    }
     if (backStateRef.current.showFullPageAd || isShowingNativeAdRef.current) return;
     const now = Date.now();
     if (now - lastFullAdAtRef.current < 2500) return;
@@ -172,7 +189,6 @@ export default function App() {
     setAdSeed((prev) => prev + 1);
 
     // Show real native Google AdMob Interstitial Ad in Android APK when preloaded & ready
-    const bridge = typeof window !== 'undefined' ? window.AndroidStatusBridge : undefined;
     if (bridge && typeof bridge.showInterstitialAd === 'function') {
       if (bridge.showInterstitialAd()) {
         isShowingNativeAdRef.current = true;
@@ -1309,11 +1325,7 @@ export default function App() {
                   aria-hidden={!isPaneActive}
                   className="w-1/3 shrink-0 min-h-[65vh]"
                 >
-                  <div
-                    className={`mx-auto w-full max-w-6xl px-1.5 sm:px-3 py-2 sm:py-3 ${
-                      nativeBannerVisible ? 'pb-4' : 'pb-16'
-                    }`}
-                  >
+                  <div className="mx-auto w-full max-w-6xl px-1.5 sm:px-3 py-2 sm:py-3 pb-16">
                     {tabItems.length === 0 ? (
                       hasPermission ? (
                         <div className="mx-auto mt-10 sm:mt-16 max-w-md rounded-3xl border border-[#F5D4BC] bg-white p-6 text-center shadow-xs">

@@ -73,14 +73,22 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var rootLayout: LinearLayout
     private lateinit var statusBarSpacer: View
+    private lateinit var contentContainer: FrameLayout
     private lateinit var webView: WebView
     private lateinit var adBannerContainer: FrameLayout
     private lateinit var navBarSpacer: View
     private var adView: AdView? = null
     @Volatile
+    private var isMobileAdsInitialized: Boolean = false
+    @Volatile
     private var interstitialAd: InterstitialAd? = null
+    @Volatile
     private var isLoadingInterstitial: Boolean = false
+    private var interstitialLoadStartedAtMs: Long = 0L
+    @Volatile
     private var isShowingNativeAd: Boolean = false
+    @Volatile
+    private var isBottomBannerSuppressed: Boolean = false
 
     private val prefs by lazy { getSharedPreferences("status_saver_prefs", MODE_PRIVATE) }
     private val ioExecutor = Executors.newFixedThreadPool(4)
@@ -107,6 +115,7 @@ class MainActivity : AppCompatActivity() {
     private var isNativeBannerLoaded: Boolean = false
     @Volatile
     private var isLoadingBanner: Boolean = false
+    private var bannerLoadStartedAtMs: Long = 0L
     private var bannerRetryCount: Int = 0
     private var interstitialRetryCount: Int = 0
     private var bannerHeightPx: Int = 0
@@ -197,8 +206,7 @@ class MainActivity : AppCompatActivity() {
             )
         }
 
-        webView = WebView(this).apply {
-            overScrollMode = View.OVER_SCROLL_NEVER
+        contentContainer = FrameLayout(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 0,
@@ -206,19 +214,32 @@ class MainActivity : AppCompatActivity() {
             )
         }
 
+        webView = WebView(this).apply {
+            overScrollMode = View.OVER_SCROLL_NEVER
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        }
+
         val density = resources.displayMetrics.density
         bannerHeightPx = maxOf((52 * density).toInt(), (60 * density).toInt())
 
+        // Always keep adBannerContainer laid out at full width x adaptive height (INVISIBLE until loaded)
+        // so AdMob NEVER gets 0x0 dp while WebView's fallback strip stays seamlessly visible underneath!
         adBannerContainer = FrameLayout(this).apply {
             setBackgroundColor(Color.WHITE)
-            // Start with real visible adaptive height so Google AdMob SDK ALWAYS sees full width x height
-            visibility = View.VISIBLE
+            visibility = View.INVISIBLE
             minimumHeight = bannerHeightPx
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                bannerHeightPx
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM
             )
         }
+
+        contentContainer.addView(webView)
+        contentContainer.addView(adBannerContainer)
 
         navBarSpacer = View(this).apply {
             setBackgroundColor(Color.WHITE)
@@ -229,8 +250,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         rootLayout.addView(statusBarSpacer)
-        rootLayout.addView(webView)
-        rootLayout.addView(adBannerContainer)
+        rootLayout.addView(contentContainer)
         rootLayout.addView(navBarSpacer)
         setContentView(rootLayout)
 
@@ -353,7 +373,7 @@ class MainActivity : AppCompatActivity() {
                 isTrustedOriginLoaded = isTrustedAppUrl(url)
                 if (isTrustedOriginLoaded) {
                     pushStatusesAsync()
-                    notifyWebBannerState(isNativeBannerLoaded || isLoadingBanner)
+                    notifyWebBannerState(isNativeBannerLoaded)
                     if (!hasPersistedPermission() && !isPickingFolder && pendingPermissionFeedback != null) {
                         val reason = pendingPermissionFeedback!!
                         pendingPermissionFeedback = null
@@ -374,6 +394,13 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         })
+
+        // Register WebView with Google Mobile Ads SDK BEFORE loadUrl() per Google's WebView API for Ads spec
+        try {
+            MobileAds.registerWebView(webView)
+        } catch (_: Exception) {
+            // Optional WebView Ads registration
+        }
 
         // Pre-warm status scan immediately on background thread
         pushStatusesAsync()
@@ -401,12 +428,22 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         adView?.resume()
-        if (!isNativeBannerLoaded && !isLoadingBanner) {
-            loadNativeBottomBanner()
+        val now = System.currentTimeMillis()
+        if (isLoadingBanner && now - bannerLoadStartedAtMs > 25_000L) {
+            isLoadingBanner = false
         }
-        if (interstitialAd == null && !isLoadingInterstitial) {
-            loadInterstitialAd()
+        if (isLoadingInterstitial && now - interstitialLoadStartedAtMs > 25_000L) {
+            isLoadingInterstitial = false
         }
+        if (isMobileAdsInitialized) {
+            if (!isNativeBannerLoaded && !isLoadingBanner) {
+                loadNativeBottomBanner()
+            }
+            if (interstitialAd == null && !isLoadingInterstitial) {
+                loadInterstitialAd()
+            }
+        }
+        updateBannerVisibility()
         pushStatusesAsync(force = false)
         applyFullscreenMode(isFullscreenMode)
 
@@ -450,15 +487,9 @@ class MainActivity : AppCompatActivity() {
     private fun initGoogleAdMob() {
         try {
             MobileAds.initialize(this) {
+                isMobileAdsInitialized = true
                 runOnUiThread {
                     if (!isFinishing && !isDestroyed) {
-                        if (::webView.isInitialized) {
-                            try {
-                                MobileAds.registerWebView(webView)
-                            } catch (_: Exception) {
-                                // Optional WebView Ads registration
-                            }
-                        }
                         loadNativeBottomBanner()
                         loadInterstitialAd()
                     }
@@ -470,8 +501,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun loadInterstitialAd() {
-        if (isFinishing || isDestroyed || isLoadingInterstitial || interstitialAd != null) return
+        if (isFinishing || isDestroyed || !isMobileAdsInitialized || isLoadingInterstitial || interstitialAd != null) return
         isLoadingInterstitial = true
+        interstitialLoadStartedAtMs = System.currentTimeMillis()
         try {
             InterstitialAd.load(
                 this,
@@ -560,21 +592,18 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun setBannerContainerExpanded(expanded: Boolean) {
-        val lp = adBannerContainer.layoutParams as? LinearLayout.LayoutParams ?: return
-        val targetHeight = if (expanded) bannerHeightPx else 0
-        adBannerContainer.minimumHeight = targetHeight
-        adBannerContainer.visibility = if (expanded) View.VISIBLE else View.GONE
-        if (lp.height != targetHeight) {
-            lp.height = targetHeight
-            adBannerContainer.layoutParams = lp
-        }
-        adBannerContainer.requestLayout()
+    private fun updateBannerVisibility() {
+        if (!::adBannerContainer.isInitialized) return
+        // NEVER use View.GONE — View.INVISIBLE keeps full screen width x height measured for AdMob
+        // while letting touches pass straight through to the WebView bottom strip underneath!
+        val shouldShow = isNativeBannerLoaded && !isBottomBannerSuppressed
+        adBannerContainer.visibility = if (shouldShow) View.VISIBLE else View.INVISIBLE
     }
 
     private fun loadNativeBottomBanner(useStandardFallbackSize: Boolean = false) {
-        if (isFinishing || isDestroyed || isLoadingBanner || isNativeBannerLoaded) return
+        if (isFinishing || isDestroyed || !isMobileAdsInitialized || isLoadingBanner || isNativeBannerLoaded) return
         isLoadingBanner = true
+        bannerLoadStartedAtMs = System.currentTimeMillis()
         // Wait for layout pass so adBannerContainer has its true measured width on screen
         adBannerContainer.post {
             if (isFinishing || isDestroyed || isNativeBannerLoaded) {
@@ -594,11 +623,8 @@ class MainActivity : AppCompatActivity() {
                     AdSize.getCurrentOrientationAnchoredAdaptiveBannerAdSize(this, adWidthDp)
                 }
                 val measuredBannerPx = chosenSize.getHeightInPixels(this)
-                bannerHeightPx = maxOf((52 * density).toInt(), measuredBannerPx)
-
-                // Reserve exact pixel height BEFORE attaching AdView so AdMob NEVER sees 0x0 dp!
-                setBannerContainerExpanded(true)
-                notifyWebBannerState(true)
+                bannerHeightPx = maxOf((50 * density).toInt(), measuredBannerPx)
+                adBannerContainer.minimumHeight = bannerHeightPx
 
                 // Recreate AdView cleanly if switching ad size on fallback retry
                 adView?.destroy()
@@ -612,7 +638,7 @@ class MainActivity : AppCompatActivity() {
                             isLoadingBanner = false
                             isNativeBannerLoaded = true
                             bannerRetryCount = 0
-                            setBannerContainerExpanded(true)
+                            updateBannerVisibility()
                             notifyWebBannerState(true)
                         }
 
@@ -620,7 +646,7 @@ class MainActivity : AppCompatActivity() {
                             isLoadingBanner = false
                             if (!isNativeBannerLoaded) {
                                 bannerRetryCount += 1
-                                setBannerContainerExpanded(false)
+                                updateBannerVisibility()
                                 notifyWebBannerState(false)
                                 // Alternate between Adaptive Banner and standard 320x50 Banner on retry
                                 val nextUseStandard = (bannerRetryCount % 2 == 1)
@@ -642,12 +668,13 @@ class MainActivity : AppCompatActivity() {
                 adBannerContainer.addView(
                     banner,
                     FrameLayout.LayoutParams(
-                        FrameLayout.LayoutParams.MATCH_PARENT,
-                        bannerHeightPx,
+                        FrameLayout.LayoutParams.WRAP_CONTENT,
+                        FrameLayout.LayoutParams.WRAP_CONTENT,
                         Gravity.CENTER
                     )
                 )
-                // Post loadAd AFTER addView so banner itself is laid out with full width x bannerHeightPx
+                updateBannerVisibility()
+                // Post loadAd AFTER addView so banner itself is attached & laid out with exact AdSize
                 banner.post {
                     if (!isFinishing && !isDestroyed && adView === banner) {
                         banner.loadAd(AdRequest.Builder().build())
@@ -656,7 +683,7 @@ class MainActivity : AppCompatActivity() {
             } catch (_: Exception) {
                 isLoadingBanner = false
                 isNativeBannerLoaded = false
-                setBannerContainerExpanded(false)
+                updateBannerVisibility()
                 notifyWebBannerState(false)
             }
         }
@@ -1676,10 +1703,19 @@ class MainActivity : AppCompatActivity() {
         }
 
         @JavascriptInterface
-        fun hasNativeBannerAd(): Boolean = isNativeBannerLoaded || isLoadingBanner
+        fun hasNativeBannerAd(): Boolean = isNativeBannerLoaded
 
         @JavascriptInterface
         fun showInterstitialAd(): Boolean = showNativeInterstitialIfReady()
+
+        @JavascriptInterface
+        fun isInterstitialShowing(): Boolean = isShowingNativeAd
+
+        @JavascriptInterface
+        fun setBottomBannerSuppressed(suppressed: Boolean) {
+            isBottomBannerSuppressed = suppressed
+            runOnUiThread { updateBannerVisibility() }
+        }
     }
 
     companion object {
@@ -1689,6 +1725,6 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_TREE_URI = "wa_tree_uri"
         private const val KEY_LAST_STATUSES_JSON = "wa_last_statuses_json"
         private const val KEY_CACHE_VERSION = "web_cache_ver"
-        private const val CACHE_VERSION = 19
+        private const val CACHE_VERSION = 20
     }
 }

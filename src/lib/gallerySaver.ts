@@ -35,6 +35,8 @@ declare global {
       shareAppLink?: (title: string, text: string) => boolean;
       hasNativeBannerAd?: () => boolean;
       showInterstitialAd?: () => boolean;
+      isInterstitialShowing?: () => boolean;
+      setBottomBannerSuppressed?: (suppressed: boolean) => void;
     };
     __nativeAdMobBannerLoaded?: boolean;
     __handleAppBack?: () => boolean;

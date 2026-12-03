@@ -17,9 +17,11 @@ interface AdSenseSlotProps {
 const VALID_PUBLISHER_REGEX = /^ca-pub-\d{10,20}$/;
 
 /**
- * Lightweight, scroll-friendly Google AdSense <ins class="adsbygoogle"> unit (ca-pub-9124179274908260).
- * Uses IntersectionObserver so off-screen strips never run adsbygoogle.push() until scrolled near view,
- * keeping mobile scrolling 100% lag-free while showing the VidSaver banner cleanly whenever unfilled/offline.
+ * Reliable, scroll-friendly Google AdSense <ins class="adsbygoogle"> unit (ca-pub-9124179274908260).
+ * - Uses IntersectionObserver so off-screen strips only push ads when scrolled into view.
+ * - Never unmounts the container on refreshKey changes (prevents permanent ref-null deadlocks).
+ * - Keeps <ins> at opacity-100 so Google AdSense Active View never skips rendering,
+ *   while showing the clean VidSaver fallback behind it until filled.
  */
 export const AdSenseSlot: React.FC<AdSenseSlotProps> = ({
   slotId,
@@ -54,11 +56,11 @@ export const AdSenseSlot: React.FC<AdSenseSlotProps> = ({
           io.disconnect();
         }
       },
-      { rootMargin: '160px 0px' }
+      { rootMargin: '220px 0px' }
     );
     io.observe(node);
     return () => io.disconnect();
-  }, [hasPublisher, hasExplicitSlot, slotId, refreshKey]);
+  }, [hasPublisher, hasExplicitSlot]);
 
   useEffect(() => {
     if (!hasPublisher || !hasExplicitSlot) {
@@ -70,54 +72,86 @@ export const AdSenseSlot: React.FC<AdSenseSlotProps> = ({
     setAdStatus('loading');
     ensureAdSenseScriptLoaded();
 
-    const el = insRef.current;
-    if (!el) return;
-
     let cancelled = false;
     let rafId = 0;
+    let retryTimer = 0;
+    let observer: MutationObserver | null = null;
+    let safetyTimer = 0;
 
-    const pushAd = (attempt = 0) => {
-      if (cancelled || !el) return;
-      if (el.offsetWidth <= 0 && attempt < 6) {
-        rafId = window.requestAnimationFrame(() => pushAd(attempt + 1));
+    const mountAndPush = (attempt = 0) => {
+      if (cancelled) return;
+      const el = insRef.current;
+      if (!el) {
+        if (attempt < 10) {
+          rafId = window.requestAnimationFrame(() => mountAndPush(attempt + 1));
+        }
         return;
       }
-      try {
-        (window.adsbygoogle = window.adsbygoogle || []).push({});
-      } catch {
-        setAdStatus('unfilled');
+
+      if (el.offsetWidth <= 0 && attempt < 10) {
+        rafId = window.requestAnimationFrame(() => mountAndPush(attempt + 1));
+        return;
       }
+
+      const checkStatus = () => {
+        if (cancelled || !el) return;
+        const status = el.getAttribute('data-ad-status');
+        const hasFilledIframe = Boolean(el.querySelector('iframe[src], iframe[id^="aswift"]'));
+        if (status === 'filled' || (hasFilledIframe && el.offsetHeight >= 40)) {
+          setAdStatus('filled');
+        } else if (status === 'unfilled') {
+          setAdStatus('unfilled');
+        }
+      };
+
+      observer = new MutationObserver(checkStatus);
+      observer.observe(el, {
+        attributes: true,
+        childList: true,
+        subtree: true,
+        attributeFilter: ['data-ad-status', 'style'],
+      });
+
+      const alreadyPushed = el.getAttribute('data-adsbygoogle-status');
+      if (!alreadyPushed) {
+        try {
+          (window.adsbygoogle = window.adsbygoogle || []).push({});
+        } catch {
+          if (attempt < 3) {
+            retryTimer = window.setTimeout(() => mountAndPush(attempt + 1), 600);
+            return;
+          }
+          setAdStatus('unfilled');
+          return;
+        }
+      } else {
+        checkStatus();
+      }
+
+      safetyTimer = window.setTimeout(() => {
+        if (cancelled) return;
+        const status = el.getAttribute('data-ad-status');
+        const hasFilledIframe = Boolean(el.querySelector('iframe[src], iframe[id^="aswift"]'));
+        if (status === 'filled' || (hasFilledIframe && el.offsetHeight >= 40)) {
+          setAdStatus('filled');
+        } else {
+          setAdStatus('unfilled');
+        }
+      }, 10000);
     };
 
-    pushAd(0);
-
-    const checkStatus = () => {
-      const status = el.getAttribute('data-ad-status');
-      if (status === 'filled') {
-        setAdStatus('filled');
-      } else if (status === 'unfilled') {
-        setAdStatus('unfilled');
-      }
-    };
-
-    const observer = new MutationObserver(checkStatus);
-    observer.observe(el, { attributes: true, attributeFilter: ['data-ad-status'] });
-
-    const safetyTimer = window.setTimeout(() => {
-      if (el.getAttribute('data-ad-status') !== 'filled') {
-        setAdStatus('unfilled');
-      }
-    }, 4500);
+    mountAndPush(0);
 
     return () => {
       cancelled = true;
       if (rafId) window.cancelAnimationFrame(rafId);
-      observer.disconnect();
-      window.clearTimeout(safetyTimer);
+      if (retryTimer) window.clearTimeout(retryTimer);
+      if (observer) observer.disconnect();
+      if (safetyTimer) window.clearTimeout(safetyTimer);
     };
   }, [hasPublisher, hasExplicitSlot, inView, slotId, refreshKey]);
 
-  if (!hasPublisher || !hasExplicitSlot || adStatus === 'unfilled') {
+  if (!hasPublisher || !hasExplicitSlot) {
     return <>{fallback}</>;
   }
 
@@ -126,15 +160,15 @@ export const AdSenseSlot: React.FC<AdSenseSlotProps> = ({
       ref={containerRef}
       className={`relative w-full overflow-hidden ${minHeightClass} ${className}`}
     >
-      {adStatus !== 'filled' && <div className="w-full">{fallback}</div>}
-      {inView && (
+      {adStatus !== 'filled' && <div className="relative z-0 w-full">{fallback}</div>}
+      {inView && adStatus !== 'unfilled' && (
         <ins
           key={`${slotId}_${String(refreshKey)}`}
           ref={insRef}
           className={`adsbygoogle block w-full ${
-            adStatus === 'filled' ? '' : 'absolute inset-0 opacity-0 pointer-events-none'
+            adStatus === 'filled' ? 'relative z-10' : 'absolute inset-0 z-10'
           }`}
-          style={{ display: 'block', width: '100%' }}
+          style={{ display: 'block', width: '100%', minHeight: '60px' }}
           data-ad-client={ADSENSE_CLIENT}
           data-ad-slot={slotId}
           data-ad-format={format}
