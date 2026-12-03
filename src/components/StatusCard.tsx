@@ -25,7 +25,7 @@ const StatusCardInner: React.FC<StatusCardProps> = ({
 
   return (
     <article
-      style={{ contentVisibility: 'auto', containIntrinsicSize: '180px 240px' }}
+      style={{ contain: 'layout style paint' }}
       className="group relative overflow-hidden rounded-lg bg-white border border-[#F3DDD0] hover:border-[#FDBA74] transition-colors duration-150"
     >
       <div

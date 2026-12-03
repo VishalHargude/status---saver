@@ -60,6 +60,7 @@ import java.io.FileOutputStream
 import java.io.InputStream
 import java.util.concurrent.Executors
 import java.util.concurrent.Semaphore
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Status Saver — Ultra-Fast Native Android Standalone APK
@@ -126,6 +127,13 @@ class MainActivity : AppCompatActivity() {
     private var lastPushedStatusesJson: String = ""
     @Volatile
     private var isTrustedOriginLoaded: Boolean = true
+    private val isScanningStatuses = AtomicBoolean(false)
+    @Volatile
+    private var lastScanAtMs: Long = 0L
+    @Volatile
+    private var cachedRootsTreeUri: String? = null
+    @Volatile
+    private var cachedStatusRoots: List<String>? = null
 
     private val folderPicker = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -152,6 +160,8 @@ class MainActivity : AppCompatActivity() {
                 if (takeFlags != 0) takeFlags else Intent.FLAG_GRANT_READ_URI_PERMISSION
             )
             prefs.edit().putString(KEY_TREE_URI, treeUri.toString()).commit()
+            cachedRootsTreeUri = null
+            cachedStatusRoots = null
             pendingPermissionFeedback = null
             notifyFolderPermissionResult(true, "granted")
             pushStatusesAsync(force = true)
@@ -223,17 +233,18 @@ class MainActivity : AppCompatActivity() {
         }
 
         val density = resources.displayMetrics.density
-        bannerHeightPx = maxOf((52 * density).toInt(), (60 * density).toInt())
+        val creamBg = Color.parseColor("#FFF8F3")
+        bannerHeightPx = (60 * density).toInt()
 
-        // Always keep adBannerContainer laid out at full width x adaptive height (INVISIBLE until loaded)
-        // so AdMob NEVER gets 0x0 dp while WebView's fallback strip stays seamlessly visible underneath!
+        // Always keep adBannerContainer laid out at full width x exact 60dp height (INVISIBLE until loaded)
+        // so AdMob NEVER gets 0x0 dp while WebView's bottom strip stays seamlessly visible underneath!
         adBannerContainer = FrameLayout(this).apply {
-            setBackgroundColor(Color.WHITE)
+            setBackgroundColor(creamBg)
             visibility = View.INVISIBLE
             minimumHeight = bannerHeightPx
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.WRAP_CONTENT,
+                bannerHeightPx,
                 Gravity.BOTTOM
             )
         }
@@ -242,7 +253,7 @@ class MainActivity : AppCompatActivity() {
         contentContainer.addView(adBannerContainer)
 
         navBarSpacer = View(this).apply {
-            setBackgroundColor(Color.WHITE)
+            setBackgroundColor(creamBg)
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 0
@@ -463,9 +474,9 @@ class MainActivity : AppCompatActivity() {
 
         if (leftAt > 0L) {
             val awayMs = System.currentTimeMillis() - leftAt
-            // Revisit Ad ON after 2s away — skipped ONLY during initial 6s app launch
+            // Revisit Ad ON after 8s away — skipped during initial 10s app launch so user is never irritated
             val sinceLaunchMs = System.currentTimeMillis() - appStartedAtMs
-            if (sinceLaunchMs >= 6_000L && awayMs >= 2_000L && ::webView.isInitialized) {
+            if (sinceLaunchMs >= 10_000L && awayMs >= 8_000L && ::webView.isInitialized) {
                 webView.post {
                     webView.evaluateJavascript(
                         "window.__onAppRevisit && window.__onAppRevisit($awayMs);",
@@ -623,8 +634,13 @@ class MainActivity : AppCompatActivity() {
                     AdSize.getCurrentOrientationAnchoredAdaptiveBannerAdSize(this, adWidthDp)
                 }
                 val measuredBannerPx = chosenSize.getHeightInPixels(this)
-                bannerHeightPx = maxOf((50 * density).toInt(), measuredBannerPx)
+                bannerHeightPx = maxOf((60 * density).toInt(), measuredBannerPx)
                 adBannerContainer.minimumHeight = bannerHeightPx
+                val bannerContainerLp = adBannerContainer.layoutParams
+                if (bannerContainerLp != null && bannerContainerLp.height != bannerHeightPx) {
+                    bannerContainerLp.height = bannerHeightPx
+                    adBannerContainer.layoutParams = bannerContainerLp
+                }
 
                 // Recreate AdView cleanly if switching ad size on fallback retry
                 adView?.destroy()
@@ -1075,7 +1091,16 @@ class MainActivity : AppCompatActivity() {
         }
 
         try {
-            val statusRoots = findStatusesDocIds(treeUri, treeDocId)
+            val statusRoots = if (cachedRootsTreeUri == saved && !cachedStatusRoots.isNullOrEmpty()) {
+                cachedStatusRoots!!
+            } else {
+                val discovered = findStatusesDocIds(treeUri, treeDocId)
+                if (discovered.isNotEmpty()) {
+                    cachedRootsTreeUri = saved
+                    cachedStatusRoots = discovered
+                }
+                discovered
+            }
             if (statusRoots.isNotEmpty()) {
                 for (statusRoot in statusRoots) {
                     scanDirectory(statusRoot, 0, 1)
@@ -1098,22 +1123,30 @@ class MainActivity : AppCompatActivity() {
 
     private fun pushStatusesAsync(force: Boolean = true) {
         if (!hasPersistedPermission()) return
+        val now = System.currentTimeMillis()
+        if (!force && now - lastScanAtMs < 2_500L) return
+        if (!isScanningStatuses.compareAndSet(false, true)) return
         ioExecutor.execute {
-            val json = queryStatusesFast()
-            val changed = json != lastPushedStatusesJson
-            cachedStatusesJson = json
-            if (changed) {
-                prefs.edit().putString(KEY_LAST_STATUSES_JSON, json).apply()
-            }
-            if (!force && !changed) return@execute
-            lastPushedStatusesJson = json
-            runOnUiThread {
-                if (::webView.isInitialized) {
-                    webView.evaluateJavascript(
-                        "window.dispatchEvent(new CustomEvent('whatsapp-statuses-updated', { detail: $json }));",
-                        null
-                    )
+            try {
+                lastScanAtMs = System.currentTimeMillis()
+                val json = queryStatusesFast()
+                val changed = json != lastPushedStatusesJson
+                cachedStatusesJson = json
+                if (changed) {
+                    prefs.edit().putString(KEY_LAST_STATUSES_JSON, json).apply()
                 }
+                if (!force && !changed) return@execute
+                lastPushedStatusesJson = json
+                runOnUiThread {
+                    if (::webView.isInitialized) {
+                        webView.evaluateJavascript(
+                            "window.dispatchEvent(new CustomEvent('whatsapp-statuses-updated', { detail: $json }));",
+                            null
+                        )
+                    }
+                }
+            } finally {
+                isScanningStatuses.set(false)
             }
         }
     }
@@ -1725,6 +1758,6 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_TREE_URI = "wa_tree_uri"
         private const val KEY_LAST_STATUSES_JSON = "wa_last_statuses_json"
         private const val KEY_CACHE_VERSION = "web_cache_ver"
-        private const val CACHE_VERSION = 20
+        private const val CACHE_VERSION = 21
     }
 }

@@ -25,13 +25,15 @@ export const ExitAdModal: React.FC<ExitAdModalProps> = ({
       aria-labelledby="exit-dialog-title"
     >
       <div className="w-full max-w-sm overflow-hidden rounded-3xl bg-white text-[#1C1410] shadow-2xl border border-[#FED7AA]">
-        {/* Google Medium Rectangle Ad Slot (300×250 standard) inside Exit Box */}
+        {/* Google Medium Rectangle Ad Slot (exact 300×250 standard) inside Exit Box */}
         <div className="border-b border-[#F8DAC0] bg-[#FFF8F3]">
           <AdSenseSlot
             slotId={ADSENSE_SLOTS.exit}
             refreshKey={`exit_${adSeed}`}
             format="rectangle"
-            minHeightClass="min-h-[250px]"
+            fixedWidthPx={300}
+            fixedHeightPx={250}
+            minHeightClass="h-[250px]"
             fallback={
               <a
                 href={creative.url}

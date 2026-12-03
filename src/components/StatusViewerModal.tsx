@@ -32,6 +32,7 @@ interface StatusViewerModalProps {
   savedIds: Set<string>;
   savingId: string | null;
   isFullPageAdOpen: boolean;
+  nativeBannerVisible?: boolean;
   onClose: () => void;
   onNavigate: (nextIndex: number) => void;
   onTriggerFullPageAd: () => void;
@@ -40,7 +41,7 @@ interface StatusViewerModalProps {
   onReshare: (item: StatusItem) => void;
 }
 
-const SWIPES_PER_FULL_AD = 5;
+const SWIPES_PER_FULL_AD = 6;
 const SLIDE_GAP_PX = 12;
 const SWIPE_ANIM_MS = 240;
 const MIN_ZOOM = 1;
@@ -65,6 +66,7 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
   savedIds,
   savingId,
   isFullPageAdOpen,
+  nativeBannerVisible = false,
   onClose,
   onNavigate,
   onTriggerFullPageAd,
@@ -847,48 +849,53 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
         )}
       </div>
 
-      {/* Persistent Bottom Google AdSense Banner Strip */}
-      <div className="shrink-0 border-t border-[#F5D4BC] bg-white pb-safe">
-        <div className="mx-auto max-w-7xl">
-          <AdSenseSlot
-            slotId={ADSENSE_SLOTS.bottom}
-            refreshKey={`viewer_bottom_${adSeed}_${viewerAdTick}_${activeIndex}`}
-            format="horizontal"
-            minHeightClass="min-h-[60px]"
-            fallback={
-              <a
-                href={viewerBottomAd.url}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="flex h-[60px] items-center justify-between gap-3 px-3.5 sm:px-6 bg-white hover:bg-[#FFF9F4] transition-colors"
-              >
-                <div className="flex items-center gap-3 min-w-0">
-                  <img
-                    src="/assets/aistudio/Vidsaver_logo_c04caae7.JPG"
-                    alt="VidSaver"
-                    referrerPolicy="no-referrer"
-                    className="h-9 w-auto shrink-0 object-contain"
-                  />
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-1.5 text-[13px] font-bold text-[#1C1410] truncate">
-                      <span className="truncate">{viewerBottomAd.headline}</span>
-                      <span className="text-[10px] font-semibold text-[#C2410C] shrink-0">· Ad</span>
+      {/* Persistent Exact 60px Bottom Banner Strip — reserves exact slot for native AdMob Banner in APK */}
+      {nativeBannerVisible ? (
+        <div className="h-[60px] shrink-0 bg-[#FFF8F3] border-t border-[#F5D4BC]" aria-hidden="true" />
+      ) : (
+        <div className="h-[60px] shrink-0 border-t border-[#F5D4BC] bg-white">
+          <div className="mx-auto max-w-7xl h-full">
+            <AdSenseSlot
+              slotId={ADSENSE_SLOTS.bottom}
+              refreshKey="viewer_bottom_fixed"
+              format="horizontal"
+              fixedHeightPx={60}
+              minHeightClass="h-[60px]"
+              fallback={
+                <a
+                  href={viewerBottomAd.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="flex h-[60px] items-center justify-between gap-3 px-3.5 sm:px-6 bg-white hover:bg-[#FFF9F4] transition-colors"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <img
+                      src="/assets/aistudio/Vidsaver_logo_c04caae7.JPG"
+                      alt="VidSaver"
+                      referrerPolicy="no-referrer"
+                      className="h-9 w-auto shrink-0 object-contain"
+                    />
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 text-[13px] font-bold text-[#1C1410] truncate">
+                        <span className="truncate">{viewerBottomAd.headline}</span>
+                        <span className="text-[10px] font-semibold text-[#C2410C] shrink-0">· Ad</span>
+                      </div>
+                      <p className="text-[11.5px] text-[#6B5446] truncate">
+                        {viewerBottomAd.subtitle}
+                      </p>
                     </div>
-                    <p className="text-[11.5px] text-[#6B5446] truncate">
-                      {viewerBottomAd.subtitle}
-                    </p>
                   </div>
-                </div>
 
-                <span className="inline-flex items-center gap-1 min-h-[34px] px-3.5 rounded-lg bg-[#EA580C] text-white text-xs font-bold whitespace-nowrap shrink-0">
-                  <span>{viewerBottomAd.cta}</span>
-                  <ExternalLink className="h-3 w-3" />
-                </span>
-              </a>
-            }
-          />
+                  <span className="inline-flex items-center gap-1 min-h-[34px] px-3.5 rounded-lg bg-[#EA580C] text-white text-xs font-bold whitespace-nowrap shrink-0">
+                    <span>{viewerBottomAd.cta}</span>
+                    <ExternalLink className="h-3 w-3" />
+                  </span>
+                </a>
+              }
+            />
+          </div>
         </div>
-      </div>
+      )}
     </div>
   );
 };

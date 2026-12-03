@@ -1,3 +1,10 @@
+import sahyadriImg from '../assets/images/status_sahyadri_sunrise_1795695811665.jpg';
+import konkanImg from '../assets/images/status_coastal_sunset_konkan_1795695812450.jpg';
+import monsoonImg from '../assets/images/status_highway_monsoon_drive_1795713875219.jpg';
+import aartiImg from '../assets/images/status_temple_morning_aarti_1795713875755.jpg';
+import diwaliImg from '../assets/images/status_diwali_diya_glow_1795695808924.jpg';
+import chaiImg from '../assets/images/status_masala_chai_rain_1795695812834.jpg';
+
 export interface AdCreative {
   id: string;
   badge: string;
@@ -16,7 +23,7 @@ export const VIDSAVER_AD_CREATIVES: AdCreative[] = [
     subtitle: 'One-tap high-speed video & reels downloader straight to gallery.',
     cta: 'Open',
     url: 'https://vidsaver.in',
-    heroImage: '/src/assets/images/status_sahyadri_sunrise_1795695811665.jpg',
+    heroImage: sahyadriImg,
   },
   {
     id: 'no_watermark',
@@ -25,7 +32,7 @@ export const VIDSAVER_AD_CREATIVES: AdCreative[] = [
     subtitle: '100% Free, clean quality & zero login required on vidsaver.in.',
     cta: 'Try Free',
     url: 'https://vidsaver.in',
-    heroImage: '/src/assets/images/status_coastal_sunset_konkan_1795695812450.jpg',
+    heroImage: konkanImg,
   },
   {
     id: 'fast_mp4',
@@ -34,7 +41,7 @@ export const VIDSAVER_AD_CREATIVES: AdCreative[] = [
     subtitle: 'Instant HD video clips & status downloads on any smartphone.',
     cta: 'Visit',
     url: 'https://vidsaver.in',
-    heroImage: '/src/assets/images/status_highway_monsoon_drive_1795713875219.jpg',
+    heroImage: monsoonImg,
   },
   {
     id: 'direct_gallery',
@@ -43,7 +50,7 @@ export const VIDSAVER_AD_CREATIVES: AdCreative[] = [
     subtitle: 'Paste link and save crisp HD videos in seconds — always free.',
     cta: 'Explore',
     url: 'https://vidsaver.in',
-    heroImage: '/src/assets/images/status_temple_morning_aarti_1795713875755.jpg',
+    heroImage: aartiImg,
   },
   {
     id: 'all_in_one',
@@ -52,7 +59,7 @@ export const VIDSAVER_AD_CREATIVES: AdCreative[] = [
     subtitle: 'Reels, short videos & status clips ready in original quality.',
     cta: 'Download',
     url: 'https://vidsaver.in',
-    heroImage: '/src/assets/images/status_diwali_diya_glow_1795695808924.jpg',
+    heroImage: diwaliImg,
   },
   {
     id: 'instant_clips',
@@ -61,7 +68,7 @@ export const VIDSAVER_AD_CREATIVES: AdCreative[] = [
     subtitle: 'Fast, lightweight online video saver powered by vidsaver.in.',
     cta: 'Go Now',
     url: 'https://vidsaver.in',
-    heroImage: '/src/assets/images/status_masala_chai_rain_1795695812834.jpg',
+    heroImage: chaiImg,
   },
 ];
 

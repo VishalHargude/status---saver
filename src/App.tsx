@@ -55,8 +55,10 @@ import { useOnlineStatus } from './hooks/useOnlineStatus';
 const PULL_THRESHOLD = 62;
 const MAX_PULL_DISTANCE = 108;
 const TAB_SWIPE_THRESHOLD = 52;
-const IDLE_FULL_AD_MS = 30_000;
-const LAUNCH_AD_GRACE_MS = 6_000;
+const IDLE_FULL_AD_MS = 45_000;
+const REVISIT_AWAY_MS = 8_000;
+const LAUNCH_AD_GRACE_MS = 10_000;
+const FULL_AD_COOLDOWN_MS = 45_000;
 const TAB_ORDER: TabKey[] = ['images', 'videos', 'stickers'];
 
 export default function App() {
@@ -163,13 +165,27 @@ export default function App() {
   const isShowingNativeAdRef = useRef<boolean>(false);
   const isOnline = useOnlineStatus();
 
-  // Hide native bottom banner cleanly while splash, permission modal, exit popup, or 5s full-page ad is active
+  // Hide native bottom banner cleanly while splash or any modal dialog is active
   useEffect(() => {
     const bridge = typeof window !== 'undefined' ? window.AndroidStatusBridge : undefined;
     bridge?.setBottomBannerSuppressed?.(
-      showSplash || showPermissionPrompt || showFullPageAd || showExitModal
+      showSplash ||
+        showPermissionPrompt ||
+        showFullPageAd ||
+        showExitModal ||
+        showAbout ||
+        showShareAppModal ||
+        exitedScreen
     );
-  }, [showSplash, showPermissionPrompt, showFullPageAd, showExitModal]);
+  }, [
+    showSplash,
+    showPermissionPrompt,
+    showFullPageAd,
+    showExitModal,
+    showAbout,
+    showShareAppModal,
+    exitedScreen,
+  ]);
 
   const triggerFullPageAd = useCallback(() => {
     const bridge = typeof window !== 'undefined' ? window.AndroidStatusBridge : undefined;
@@ -183,7 +199,8 @@ export default function App() {
     }
     if (backStateRef.current.showFullPageAd || isShowingNativeAdRef.current) return;
     const now = Date.now();
-    if (now - lastFullAdAtRef.current < 2500) return;
+    if (now - appOpenedAtRef.current < LAUNCH_AD_GRACE_MS) return;
+    if (lastFullAdAtRef.current > 0 && now - lastFullAdAtRef.current < FULL_AD_COOLDOWN_MS) return;
     hiddenAtRef.current = 0;
     lastFullAdAtRef.current = now;
     setAdSeed((prev) => prev + 1);
@@ -295,12 +312,13 @@ export default function App() {
     };
   }, [syncRealtimeStatuses]);
 
-  // Real-time background listener: syncs immediately on WhatsApp return & native push event
+  // Real-time background listener: syncs on WhatsApp return & native push event (zero redundant scans!)
   useEffect(() => {
     const refreshLiveStatuses = () => {
-      if (document.visibilityState === 'visible') {
-        void syncRealtimeStatuses(waFolderHandle, false);
-      }
+      if (document.visibilityState !== 'visible') return;
+      // Inside Android APK, MainActivity.onResume already pushes fresh statuses cleanly once
+      if (typeof window !== 'undefined' && window.AndroidStatusBridge) return;
+      void syncRealtimeStatuses(waFolderHandle, false);
     };
 
     const handleNativePush = (event: Event) => {
@@ -340,21 +358,17 @@ export default function App() {
     };
 
     document.addEventListener('visibilitychange', refreshLiveStatuses);
-    window.addEventListener('focus', refreshLiveStatuses);
-    window.addEventListener('pageshow', refreshLiveStatuses);
     window.addEventListener('whatsapp-statuses-updated', handleNativePush);
     window.addEventListener('whatsapp-folder-permission-result', handleNativePermissionResult);
 
     return () => {
       document.removeEventListener('visibilitychange', refreshLiveStatuses);
-      window.removeEventListener('focus', refreshLiveStatuses);
-      window.removeEventListener('pageshow', refreshLiveStatuses);
       window.removeEventListener('whatsapp-statuses-updated', handleNativePush);
       window.removeEventListener('whatsapp-folder-permission-result', handleNativePermissionResult);
     };
   }, [waFolderHandle, syncRealtimeStatuses, applyLiveStatuses, showToast]);
 
-  // Track responsive grid columns + viewport width ref for inline ads and 1:1 ViewPager swipe
+  // Track responsive grid columns + viewport width ref for inline ads and swipe threshold
   useEffect(() => {
     const updateCols = () => {
       viewportWidthRef.current = window.innerWidth;
@@ -366,7 +380,7 @@ export default function App() {
     return () => window.removeEventListener('resize', updateCols);
   }, []);
 
-  // 2-Second Revisit Ad (ON) — blocked ONLY during initial 6s app launch, folder picker, & native AdMob interstitial
+  // Revisit Ad (8s+ away, 45s cooldown, skipped during first 10s launch, folder picker, & native AdMob interstitial)
   useEffect(() => {
     window.__onNativeInterstitialClosed = () => {
       isShowingNativeAdRef.current = false;
@@ -378,7 +392,7 @@ export default function App() {
     window.__onAppRevisit = (awayMs: number) => {
       if (isShowingNativeAdRef.current) return;
       if (Date.now() - appOpenedAtRef.current < LAUNCH_AD_GRACE_MS) return;
-      if (awayMs >= 2000 && !showSplash && !showPermissionPrompt) {
+      if (awayMs >= REVISIT_AWAY_MS && !showSplash && !showPermissionPrompt) {
         triggerFullPageAd();
       }
     };
@@ -415,7 +429,7 @@ export default function App() {
           if (Date.now() - appOpenedAtRef.current < LAUNCH_AD_GRACE_MS) {
             return;
           }
-          if (awayMs >= 2000 && !showSplash && !showPermissionPrompt) {
+          if (awayMs >= REVISIT_AWAY_MS && !showSplash && !showPermissionPrompt) {
             triggerFullPageAd();
           }
         }
@@ -624,21 +638,24 @@ export default function App() {
     fileInputRef.current?.click();
   }, [waFolderHandle, syncFromHandle, applyLiveStatuses, showToast]);
 
-  // Direct GPU DOM transform helpers — 60fps swipe & pull with ZERO React re-renders per frame
+  // Lightweight DOM transform helpers — ONLY active during touch drag so idle scrolling uses 0 GPU layers!
   const applyPagerTransform = useCallback((swipeX: number, dragging: boolean, tabIdx: number) => {
     const track = pagerTrackRef.current;
     if (track) {
-      track.style.transition = dragging
-        ? 'none'
-        : 'transform 300ms cubic-bezier(0.22, 1, 0.36, 1)';
-      track.style.transform = `translate3d(calc(${-tabIdx * (100 / 3)}% + ${swipeX}px), 0, 0)`;
+      if (dragging && swipeX !== 0) {
+        track.style.transition = 'none';
+        track.style.transform = `translate3d(${Math.round(swipeX * 0.35)}px, 0, 0)`;
+      } else {
+        track.style.transition = 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1)';
+        track.style.transform = '';
+      }
     }
     const indicator = tabIndicatorRef.current;
     if (indicator) {
       const vw = Math.max(320, viewportWidthRef.current);
       indicator.style.transition = dragging
         ? 'none'
-        : 'transform 300ms cubic-bezier(0.22, 1, 0.36, 1)';
+        : 'transform 260ms cubic-bezier(0.22, 1, 0.36, 1)';
       indicator.style.transform = `translate3d(${(tabIdx - swipeX / vw) * 100}%, 0, 0)`;
     }
   }, []);
@@ -646,10 +663,18 @@ export default function App() {
   const applyPullTransform = useCallback((dist: number, pulling: boolean, refreshing: boolean) => {
     const wrap = pullWrapRef.current;
     if (wrap) {
-      wrap.style.transition = pulling
-        ? 'none'
-        : 'transform 280ms cubic-bezier(0.22, 1, 0.36, 1)';
-      wrap.style.transform = `translate3d(0, ${refreshing ? 56 : dist}px, 0)`;
+      const targetY = refreshing ? 52 : dist;
+      if (targetY > 0) {
+        wrap.style.transition = pulling
+          ? 'none'
+          : 'transform 240ms cubic-bezier(0.22, 1, 0.36, 1)';
+        wrap.style.transform = `translate3d(0, ${targetY}px, 0)`;
+      } else {
+        wrap.style.transition = pulling
+          ? 'none'
+          : 'transform 240ms cubic-bezier(0.22, 1, 0.36, 1)';
+        wrap.style.transform = '';
+      }
     }
     const pill = pullPillRef.current;
     if (pill) {
@@ -658,7 +683,7 @@ export default function App() {
       const scale = refreshing ? 1 : Math.min(1, 0.8 + (dist / MAX_PULL_DISTANCE) * 0.22);
       pill.style.transition = pulling
         ? 'none'
-        : 'transform 280ms cubic-bezier(0.22, 1, 0.36, 1), opacity 200ms ease-out';
+        : 'transform 240ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease-out';
       pill.style.opacity = String(opacity);
       pill.style.transform = `translate3d(0, ${translateY}px, 0) scale(${scale})`;
     }
@@ -673,7 +698,7 @@ export default function App() {
     }
   }, []);
 
-  // Keep ViewPager & Pull indicators smoothly synced on tab tap or refresh completion
+  // Keep tab indicator & pull state cleanly synced without locking GPU layers at rest
   useEffect(() => {
     tabSwipeXRef.current = 0;
     applyPagerTransform(0, false, TAB_ORDER.indexOf(activeTab));
@@ -1281,31 +1306,14 @@ export default function App() {
           </div>
         </div>
 
-        {/* Vertical Pull-to-Refresh Wrapper */}
-        <div
-          ref={pullWrapRef}
-          className="flex-1 w-full will-change-transform"
-          style={{
-            transform: `translate3d(0, ${isRefreshing ? 56 : 0}px, 0)`,
-            transition: 'transform 280ms cubic-bezier(0.22, 1, 0.36, 1)',
-          }}
-        >
-          {/* True 3-Pane Horizontal ViewPager Track (Images | Videos | Stickers) */}
-          <div
-            ref={pagerTrackRef}
-            className="flex w-[300%] items-start will-change-transform"
-            style={{
-              transform: `translate3d(${-activeTabIndex * (100 / 3)}%, 0, 0)`,
-              transition: 'transform 300ms cubic-bezier(0.22, 1, 0.36, 1)',
-            }}
-          >
-            {TAB_ORDER.map((tabKey) => {
+        {/* Vertical Pull-to-Refresh Wrapper — ZERO idle GPU transform so Android WebView scrolls at locked 60fps with ZERO white tiles! */}
+        <div ref={pullWrapRef} className="flex-1 w-full">
+          {/* Active Tab Content Container (clean 100%-width flow — eliminates 300%-width GPU memory blowup & half-white strips!) */}
+          <div ref={pagerTrackRef} className="w-full">
+            {(() => {
+              const tabKey = activeTab;
               const tabItems = itemsByTab[tabKey];
-              const isPaneActive = tabKey === activeTab;
-              // Render full list on active tab, and lightweight preview chunk on inactive tabs to eliminate lag
-              const tabChunks = isPaneActive
-                ? chunksByTab[tabKey]
-                : chunksByTab[tabKey].slice(0, 1);
+              const tabChunks = chunksByTab[tabKey];
               const emptyTitle =
                 tabKey === 'images'
                   ? 'No Status Images Yet'
@@ -1320,12 +1328,8 @@ export default function App() {
                 tabKey === 'images' ? Images : tabKey === 'videos' ? Clapperboard : Sticker;
 
               return (
-                <main
-                  key={tabKey}
-                  aria-hidden={!isPaneActive}
-                  className="w-1/3 shrink-0 min-h-[65vh]"
-                >
-                  <div className="mx-auto w-full max-w-6xl px-1.5 sm:px-3 py-2 sm:py-3 pb-16">
+                <main key={tabKey} className="w-full min-h-[65vh]">
+                  <div className="mx-auto w-full max-w-6xl px-1.5 sm:px-3 py-2 sm:py-3 pb-[72px]">
                     {tabItems.length === 0 ? (
                       hasPermission ? (
                         <div className="mx-auto mt-10 sm:mt-16 max-w-md rounded-3xl border border-[#F5D4BC] bg-white p-6 text-center shadow-xs">
@@ -1375,7 +1379,7 @@ export default function App() {
                         {tabChunks.map((chunk, chunkIdx) => {
                           const showInlineAd =
                             chunk.items.length >= 2 || chunkIdx < tabChunks.length - 1;
-                          const inlineAd = getAdCreative(adSeed + chunkIdx + 1);
+                          const inlineAd = getAdCreative(chunkIdx + 1);
 
                           return (
                             <React.Fragment key={`${tabKey}_chunk_${chunkIdx}`}>
@@ -1390,14 +1394,14 @@ export default function App() {
                                 ))}
                               </div>
 
-                              {/* Full-width 2-Line Inline Horizontal Ad Strip — exact 60px banner size matching bottom AdMob strip */}
+                              {/* Full-width 2-Line Inline Horizontal Ad Strip — strictly locked to exact 60px banner height */}
                               {showInlineAd && (() => {
                                 const fallbackStrip = (
                                   <a
                                     href={inlineAd.url}
                                     target="_blank"
                                     rel="noopener noreferrer"
-                                    className="flex h-[60px] items-center justify-between gap-3 px-3.5 sm:px-4 hover:bg-[#FFF9F4] transition-colors"
+                                    className="flex h-[60px] items-center justify-between gap-3 px-3.5 sm:px-4 bg-white hover:bg-[#FFF9F4] transition-colors"
                                   >
                                     <div className="flex items-center gap-3 min-w-0">
                                       <img
@@ -1425,16 +1429,17 @@ export default function App() {
                                     </span>
                                   </a>
                                 );
-                                // Cap live AdSense iframes to active tab's first 3 strips to guarantee 100% lag-free scrolling
-                                const useLiveAdSlot = isPaneActive && chunkIdx < 3;
+                                // Cap live AdSense iframes to first 2 strips per tab to keep mobile scroll 100% silky smooth
+                                const useLiveAdSlot = chunkIdx < 2;
                                 return (
-                                  <div className="-mx-1.5 sm:mx-0 overflow-hidden sm:rounded-xl border-y sm:border border-[#F5D4BC] bg-white shadow-2xs">
+                                  <div className="h-[60px] overflow-hidden rounded-xl border border-[#F5D4BC] bg-white shadow-2xs">
                                     {useLiveAdSlot ? (
                                       <AdSenseSlot
                                         slotId={ADSENSE_SLOTS.infeed}
                                         refreshKey={`infeed_${tabKey}_${chunkIdx}`}
-                                        format="auto"
-                                        minHeightClass="min-h-[60px]"
+                                        format="horizontal"
+                                        fixedHeightPx={60}
+                                        minHeightClass="h-[60px]"
                                         fallback={fallbackStrip}
                                       />
                                     ) : (
@@ -1451,22 +1456,23 @@ export default function App() {
                   </div>
                 </main>
               );
-            })}
+            })()}
           </div>
         </div>
       </div>
 
-      {/* Fixed Bottom Banner Ad Strip — hidden automatically when native Google AdMob Banner is active */}
+      {/* Fixed Exact 60px Bottom Banner Ad Strip — hidden automatically when native Google AdMob Banner is active */}
       {!nativeBannerVisible && (() => {
-        const bottomAd = getAdCreative(adSeed);
+        const bottomAd = getAdCreative(0);
         return (
-          <div className="fixed bottom-0 inset-x-0 z-30 border-t border-[#F5D4BC] bg-white pb-safe shadow-[0_-2px_10px_rgba(234,88,12,0.08)]">
-            <div className="mx-auto max-w-6xl">
+          <div className="fixed bottom-0 inset-x-0 z-30 h-[60px] border-t border-[#F5D4BC] bg-white shadow-[0_-2px_10px_rgba(234,88,12,0.08)]">
+            <div className="mx-auto max-w-6xl h-full">
               <AdSenseSlot
                 slotId={ADSENSE_SLOTS.bottom}
-                refreshKey={`bottom_${activeTab}_${adSeed}`}
+                refreshKey="bottom_fixed"
                 format="horizontal"
-                minHeightClass="min-h-[60px]"
+                fixedHeightPx={60}
+                minHeightClass="h-[60px]"
                 fallback={
                   <a
                     href={bottomAd.url}
@@ -1672,7 +1678,7 @@ export default function App() {
         </div>
       )}
 
-      {/* Fullscreen Viewer + Smooth 3-Slide Swipe + 5-Scroll Ad */}
+      {/* Fullscreen Viewer + Smooth 3-Slide Swipe + 6-Swipe Ad */}
       {viewerIndex !== null && (
         <StatusViewerModal
           items={activeItems}
@@ -1681,6 +1687,7 @@ export default function App() {
           savedIds={savedIdSet}
           savingId={savingId}
           isFullPageAdOpen={showFullPageAd}
+          nativeBannerVisible={nativeBannerVisible}
           onClose={() => {
             setViewerIndex(null);
             rotateScreenAds();
