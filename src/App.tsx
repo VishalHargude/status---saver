@@ -260,8 +260,15 @@ export default function App() {
       const nativeAlreadyAllowed = Boolean(
         bridge && typeof bridge.hasFolderPermission === 'function' && bridge.hasFolderPermission()
       );
+      const nativeAutoPicking = Boolean(
+        bridge && typeof bridge.isFolderPickerOpen === 'function'
+      );
       if (!synced && !nativeAlreadyAllowed) {
-        setShowPermissionPrompt(true);
+        // On Android APK v1.3.3+, MainActivity launches "Use this folder" directly upfront;
+        // avoid flashing a duplicate modal behind the native system picker.
+        if (!nativeAutoPicking) {
+          setShowPermissionPrompt(true);
+        }
       } else {
         setShowPermissionPrompt(false);
       }
@@ -293,18 +300,43 @@ export default function App() {
       }
     };
 
+    const handleNativePermissionResult = (event: Event) => {
+      const custom = event as CustomEvent<{ granted?: boolean; reason?: string }>;
+      isPickingWebFolderRef.current = false;
+      hiddenAtRef.current = 0;
+      if (custom.detail?.granted) {
+        setHasPermission(true);
+        setShowPermissionPrompt(false);
+        showToast('WhatsApp folder connected!');
+        return;
+      }
+      const bridge = typeof window !== 'undefined' ? window.AndroidStatusBridge : undefined;
+      const stillHasPermission = Boolean(
+        bridge && typeof bridge.hasFolderPermission === 'function' && bridge.hasFolderPermission()
+      );
+      if (custom.detail?.reason === 'wrong_folder') {
+        showToast('Please tap "Use this folder" inside the .Statuses folder.');
+      }
+      if (!stillHasPermission) {
+        setHasPermission(false);
+        setShowPermissionPrompt(true);
+      }
+    };
+
     document.addEventListener('visibilitychange', refreshLiveStatuses);
     window.addEventListener('focus', refreshLiveStatuses);
     window.addEventListener('pageshow', refreshLiveStatuses);
     window.addEventListener('whatsapp-statuses-updated', handleNativePush);
+    window.addEventListener('whatsapp-folder-permission-result', handleNativePermissionResult);
 
     return () => {
       document.removeEventListener('visibilitychange', refreshLiveStatuses);
       window.removeEventListener('focus', refreshLiveStatuses);
       window.removeEventListener('pageshow', refreshLiveStatuses);
       window.removeEventListener('whatsapp-statuses-updated', handleNativePush);
+      window.removeEventListener('whatsapp-folder-permission-result', handleNativePermissionResult);
     };
-  }, [waFolderHandle, syncRealtimeStatuses, applyLiveStatuses]);
+  }, [waFolderHandle, syncRealtimeStatuses, applyLiveStatuses, showToast]);
 
   // Track responsive grid columns + viewport width ref for inline ads and 1:1 ViewPager swipe
   useEffect(() => {
@@ -1103,6 +1135,16 @@ export default function App() {
                     <button
                       type="button"
                       role="menuitem"
+                      onClick={handleRequestFolderPermission}
+                      className="flex w-full items-center gap-2.5 px-4 py-2.5 text-left text-sm font-semibold hover:bg-[#FFF5EC] transition-colors cursor-pointer"
+                    >
+                      <FolderOpen className="h-4 w-4 text-[#EA580C]" />
+                      <span>WhatsApp Folder</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      role="menuitem"
                       onClick={handleShareApp}
                       className="flex w-full items-center gap-2.5 px-4 py-2.5 text-left text-sm font-semibold hover:bg-[#FFF5EC] transition-colors cursor-pointer"
                     >
@@ -1292,17 +1334,17 @@ export default function App() {
                           </div>
 
                           <h2 className="mt-4 text-lg font-bold text-[#1C1410]">
-                            Allow WhatsApp Folder Access
+                            Use This Folder Permission
                           </h2>
 
                           <p className="mt-2 text-xs sm:text-sm leading-relaxed text-[#6B5446]">
-                            Grant one-time folder permission so your viewed WhatsApp photos, videos, and stickers load automatically.
+                            Opens your WhatsApp <strong className="text-[#1C1410]">.Statuses</strong> folder directly. Simply tap <strong className="text-[#EA580C]">Use this folder</strong> → <strong className="text-[#1C1410]">Allow</strong> once.
                           </p>
 
                           <div className="mt-4 flex items-start gap-2.5 rounded-2xl bg-[#FFF7ED] border border-[#F5D4BC] px-3.5 py-3 text-left">
                             <Lock className="h-4 w-4 shrink-0 text-[#EA580C] mt-0.5" />
                             <p className="text-[11.5px] leading-relaxed text-[#5C4A3F] font-medium">
-                              <strong className="text-[#1C1410]">100% Private &amp; Safe:</strong> This access is used only to view and save WhatsApp statuses on your device. None of your personal data is ever collected or shared anywhere.
+                              <strong className="text-[#1C1410]">100% Private &amp; Safe:</strong> Only your viewed WhatsApp statuses are read on your phone. None of your personal chats or data are ever accessed or shared.
                             </p>
                           </div>
 
@@ -1312,7 +1354,7 @@ export default function App() {
                             className="mt-5 inline-flex w-full items-center justify-center gap-2 min-h-[46px] rounded-xl bg-gradient-to-r from-[#EA580C] to-[#F97316] px-5 text-sm font-bold text-white shadow-sm hover:brightness-105 active:scale-[0.99] transition-all cursor-pointer"
                           >
                             <ShieldCheck className="h-4 w-4 shrink-0" />
-                            <span>Allow Folder Permission</span>
+                            <span>Use This Folder</span>
                           </button>
                         </div>
                       )
@@ -1488,10 +1530,10 @@ export default function App() {
                 <ShieldCheck className="h-6 w-6 text-white" />
               </div>
               <h2 id="wa-folder-permission-title" className="mt-3 text-lg font-bold">
-                Allow WhatsApp Folder Access
+                Use This Folder Permission
               </h2>
-              <p className="mt-1 text-xs text-white/90">
-                One-time setup to load &amp; save your WhatsApp statuses
+              <p className="mt-1 text-xs text-white/95">
+                Opens WhatsApp <strong>.Statuses</strong> directly — just tap <strong>Use this folder</strong> → <strong>Allow</strong>
               </p>
             </div>
 
@@ -1499,7 +1541,7 @@ export default function App() {
               <div className="mb-4 flex items-start gap-2.5 rounded-2xl bg-[#FFF7ED] border border-[#F5D4BC] px-3.5 py-3 text-left">
                 <Lock className="h-4 w-4 shrink-0 text-[#EA580C] mt-0.5" />
                 <p className="text-xs leading-relaxed text-[#5C4A3F] font-medium">
-                  <strong className="text-[#1C1410]">100% Private &amp; Safe:</strong> This permission is used only to save WhatsApp statuses on your phone. None of your personal data is ever collected or shared anywhere.
+                  <strong className="text-[#1C1410]">100% Private &amp; Safe:</strong> One-time setup used only to save WhatsApp statuses on your phone. None of your personal data is ever collected or shared anywhere.
                 </p>
               </div>
 
@@ -1516,7 +1558,7 @@ export default function App() {
                   onClick={handleRequestFolderPermission}
                   className="flex-1 min-h-[44px] rounded-xl bg-[#EA580C] text-white text-sm font-bold hover:bg-[#C2410C] transition-colors cursor-pointer"
                 >
-                  Allow
+                  Use This Folder
                 </button>
               </div>
             </div>

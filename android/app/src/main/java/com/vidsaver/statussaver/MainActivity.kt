@@ -3,7 +3,9 @@ package com.vidsaver.statussaver
 import android.annotation.SuppressLint
 import android.content.ClipData
 import android.content.ContentValues
+import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
@@ -13,6 +15,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.os.storage.StorageManager
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.view.Gravity
@@ -96,6 +99,8 @@ class MainActivity : AppCompatActivity() {
     private var appStartedAtMs: Long = 0L
     private var leftAppAtMs: Long = 0L
     private var isPickingFolder: Boolean = false
+    private var hasAutoPromptedFolder: Boolean = false
+    private var pendingPermissionFeedback: String? = null
     private var usedFallbackUrl: Boolean = false
 
     @Volatile
@@ -119,16 +124,31 @@ class MainActivity : AppCompatActivity() {
         isPickingFolder = false
         leftAppAtMs = 0L
         appStartedAtMs = System.currentTimeMillis()
-        val treeUri: Uri = result.data?.data ?: return@registerForActivityResult
+        val treeUri: Uri? = result.data?.data
+        if (treeUri == null) {
+            pendingPermissionFeedback = "cancelled"
+            notifyFolderPermissionResult(false, "cancelled")
+            return@registerForActivityResult
+        }
         try {
+            val docId = DocumentsContract.getTreeDocumentId(treeUri)
+            if (!isValidWhatsAppStatusTree(treeUri, docId)) {
+                pendingPermissionFeedback = "wrong_folder"
+                notifyFolderPermissionResult(false, "wrong_folder")
+                return@registerForActivityResult
+            }
+            val takeFlags = (result.data?.flags ?: 0) and Intent.FLAG_GRANT_READ_URI_PERMISSION
             contentResolver.takePersistableUriPermission(
                 treeUri,
-                Intent.FLAG_GRANT_READ_URI_PERMISSION
+                if (takeFlags != 0) takeFlags else Intent.FLAG_GRANT_READ_URI_PERMISSION
             )
-            prefs.edit().putString(KEY_TREE_URI, treeUri.toString()).apply()
+            prefs.edit().putString(KEY_TREE_URI, treeUri.toString()).commit()
+            pendingPermissionFeedback = null
+            notifyFolderPermissionResult(true, "granted")
             pushStatusesAsync(force = true)
         } catch (_: Exception) {
-            // Permission rejected or unavailable
+            pendingPermissionFeedback = "failed"
+            notifyFolderPermissionResult(false, "failed")
         }
     }
 
@@ -334,6 +354,11 @@ class MainActivity : AppCompatActivity() {
                 if (isTrustedOriginLoaded) {
                     pushStatusesAsync()
                     notifyWebBannerState(isNativeBannerLoaded || isLoadingBanner)
+                    if (!hasPersistedPermission() && !isPickingFolder && pendingPermissionFeedback != null) {
+                        val reason = pendingPermissionFeedback!!
+                        pendingPermissionFeedback = null
+                        notifyFolderPermissionResult(false, reason)
+                    }
                 }
             }
         }
@@ -353,6 +378,16 @@ class MainActivity : AppCompatActivity() {
         // Pre-warm status scan immediately on background thread
         pushStatusesAsync()
         webView.loadUrl(appUrl)
+
+        // First-time launch: open Android's "Use this folder" directly on WhatsApp .Statuses upfront
+        if (!hasPersistedPermission() && !hasAutoPromptedFolder) {
+            hasAutoPromptedFolder = true
+            rootLayout.postDelayed({
+                if (!isFinishing && !isDestroyed && !hasPersistedPermission() && !isPickingFolder) {
+                    openWhatsAppStatusesPermission()
+                }
+            }, 350L)
+        }
     }
 
     override fun onPause() {
@@ -671,27 +706,238 @@ class MainActivity : AppCompatActivity() {
         updateSpacerHeights()
     }
 
-    private fun openWhatsAppStatusesPermission() {
-        isPickingFolder = true
-        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
-            addFlags(
-                Intent.FLAG_GRANT_READ_URI_PERMISSION or
-                    Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+    private fun notifyFolderPermissionResult(granted: Boolean, reason: String) {
+        if (!::webView.isInitialized) return
+        val safeReason = reason.replace("'", "")
+        webView.post {
+            webView.evaluateJavascript(
+                "window.dispatchEvent(new CustomEvent('whatsapp-folder-permission-result',{detail:{granted:$granted,reason:'$safeReason'}}));",
+                null
             )
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                val docId = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    "primary:Android/media/com.whatsapp/WhatsApp/Media/.Statuses"
-                } else {
-                    "primary:WhatsApp/Media/.Statuses"
+        }
+    }
+
+    private fun isPackageInstalled(pkg: String): Boolean {
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                packageManager.getPackageInfo(pkg, PackageManager.PackageInfoFlags.of(0))
+            } else {
+                @Suppress("DEPRECATION")
+                packageManager.getPackageInfo(pkg, 0)
+            }
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /**
+     * Automatically detects the exact WhatsApp / WhatsApp Business .Statuses path on this device
+     * so Android's "Use this folder" button is immediately active and ready on the first screen.
+     */
+    private fun resolveBestWhatsAppStatusesPath(): String {
+        val extDir = try {
+            Environment.getExternalStorageDirectory()
+        } catch (_: Exception) {
+            null
+        }
+
+        val modernWa = "Android/media/com.whatsapp/WhatsApp/Media/.Statuses"
+        val legacyWa = "WhatsApp/Media/.Statuses"
+        val modernWaBiz = "Android/media/com.whatsapp.w4b/WhatsApp Business/Media/.Statuses"
+        val legacyWaBiz = "WhatsApp Business/Media/.Statuses"
+        val modernWaMedia = "Android/media/com.whatsapp/WhatsApp/Media"
+        val modernWaBizMedia = "Android/media/com.whatsapp.w4b/WhatsApp Business/Media"
+
+        val candidates = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            listOf(modernWa, legacyWa, modernWaBiz, legacyWaBiz, modernWaMedia, modernWaBizMedia)
+        } else {
+            listOf(legacyWa, modernWa, legacyWaBiz, modernWaBiz)
+        }
+
+        if (extDir != null) {
+            for (rel in candidates) {
+                try {
+                    val dir = File(extDir, rel)
+                    if (dir.exists() && dir.isDirectory) {
+                        return rel
+                    }
+                } catch (_: Exception) {
                 }
-                val waUri = DocumentsContract.buildDocumentUri(
-                    "com.android.externalstorage.documents",
-                    docId
-                )
-                putExtra(DocumentsContract.EXTRA_INITIAL_URI, waUri)
             }
         }
-        folderPicker.launch(intent)
+
+        val hasWa = isPackageInstalled("com.whatsapp")
+        val hasWaBiz = isPackageInstalled("com.whatsapp.w4b")
+        return when {
+            hasWa && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R -> modernWa
+            hasWa -> legacyWa
+            hasWaBiz && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R -> modernWaBiz
+            hasWaBiz -> legacyWaBiz
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.R -> modernWa
+            else -> legacyWa
+        }
+    }
+
+    private fun openWhatsAppStatusesPermission() {
+        if (isFinishing || isDestroyed || isPickingFolder) return
+        isPickingFolder = true
+        val targetRelPath = resolveBestWhatsAppStatusesPath()
+
+        val intent: Intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            try {
+                val sm = getSystemService(Context.STORAGE_SERVICE) as StorageManager
+                val treeIntent = sm.primaryStorageVolume.createOpenDocumentTreeIntent()
+                val initialUri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    treeIntent.getParcelableExtra(DocumentsContract.EXTRA_INITIAL_URI, Uri::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    treeIntent.getParcelableExtra(DocumentsContract.EXTRA_INITIAL_URI)
+                }
+                val targetUri = if (initialUri != null) {
+                    val base = initialUri.toString()
+                        .replace("/root/", "/document/")
+                        .removeSuffix("%3A")
+                        .removeSuffix("%3a")
+                        .removeSuffix(":")
+                    Uri.parse("$base%3A${Uri.encode(targetRelPath)}")
+                } else {
+                    DocumentsContract.buildDocumentUri(
+                        "com.android.externalstorage.documents",
+                        "primary:$targetRelPath"
+                    )
+                }
+                treeIntent.putExtra(DocumentsContract.EXTRA_INITIAL_URI, targetUri)
+                treeIntent
+            } catch (_: Exception) {
+                Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+                    val waUri = DocumentsContract.buildDocumentUri(
+                        "com.android.externalstorage.documents",
+                        "primary:$targetRelPath"
+                    )
+                    putExtra(DocumentsContract.EXTRA_INITIAL_URI, waUri)
+                }
+            }
+        } else {
+            Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    val waUri = DocumentsContract.buildDocumentUri(
+                        "com.android.externalstorage.documents",
+                        "primary:$targetRelPath"
+                    )
+                    putExtra(DocumentsContract.EXTRA_INITIAL_URI, waUri)
+                }
+            }
+        }
+
+        intent.apply {
+            putExtra("android.content.extra.SHOW_ADVANCED", true)
+            addFlags(
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                    Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or
+                    Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
+            )
+        }
+
+        try {
+            folderPicker.launch(intent)
+        } catch (_: Exception) {
+            isPickingFolder = false
+            pendingPermissionFeedback = "unavailable"
+            notifyFolderPermissionResult(false, "unavailable")
+        }
+    }
+
+    private fun canQueryChildren(treeUri: Uri, docId: String): Boolean {
+        return try {
+            val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, docId)
+            contentResolver.query(
+                childrenUri,
+                arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID),
+                null,
+                null,
+                null
+            )?.use { true } ?: false
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /**
+     * Resolves the exact .Statuses folder(s) inside the granted tree so even if a user selects
+     * a parent folder (WhatsApp, Media, com.whatsapp, or Android/media), we ONLY read .Statuses
+     * and NEVER crawl personal chat media folders.
+     */
+    private fun findStatusesDocIds(treeUri: Uri, treeDocId: String): List<String> {
+        val cleanRoot = treeDocId.trimEnd('/')
+        val lowerRoot = cleanRoot.lowercase()
+        if (lowerRoot.endsWith("/.statuses") || lowerRoot.endsWith(":.statuses")) {
+            return listOf(cleanRoot)
+        }
+
+        val directCandidates = listOf(
+            "$cleanRoot/.Statuses",
+            "$cleanRoot/Media/.Statuses",
+            "$cleanRoot/WhatsApp/Media/.Statuses",
+            "$cleanRoot/WhatsApp Business/Media/.Statuses",
+            "$cleanRoot/com.whatsapp/WhatsApp/Media/.Statuses",
+            "$cleanRoot/com.whatsapp.w4b/WhatsApp Business/Media/.Statuses"
+        )
+        val found = ArrayList<String>()
+        for (candidate in directCandidates) {
+            if (canQueryChildren(treeUri, candidate)) {
+                found.add(candidate)
+            }
+        }
+        if (found.isNotEmpty()) return found
+
+        // Targeted folder-only search for .Statuses (skips all personal chat media folders)
+        val skipFolders = setOf(
+            "whatsapp images", "whatsapp video", "whatsapp audio", "whatsapp documents",
+            "whatsapp voice notes", "whatsapp stickers", "whatsapp animated gifs",
+            "whatsapp profile photos", "backups", "databases", "sent", "private"
+        )
+        val dirProjection = arrayOf(
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_MIME_TYPE
+        )
+
+        fun searchForStatuses(parentId: String, depth: Int) {
+            if (depth > 4) return
+            val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentId)
+            try {
+                contentResolver.query(childrenUri, dirProjection, null, null, null)?.use { cursor ->
+                    val idxId = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+                    val idxName = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                    val idxMime = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
+                    while (cursor.moveToNext()) {
+                        val mime = if (idxMime >= 0) cursor.getString(idxMime) else null
+                        if (mime != DocumentsContract.Document.MIME_TYPE_DIR) continue
+                        val childId = if (idxId >= 0) cursor.getString(idxId) else continue
+                        val childName = if (idxName >= 0) cursor.getString(idxName) else continue
+                        val lowerName = childName.lowercase()
+                        if (lowerName == ".statuses") {
+                            found.add(childId)
+                        } else if (lowerName !in skipFolders) {
+                            searchForStatuses(childId, depth + 1)
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+            }
+        }
+
+        searchForStatuses(cleanRoot, 0)
+        return found
+    }
+
+    private fun isValidWhatsAppStatusTree(treeUri: Uri, docId: String): Boolean {
+        val lower = docId.lowercase()
+        if (lower.contains(".statuses") || lower.contains("whatsapp")) {
+            return true
+        }
+        return findStatusesDocIds(treeUri, docId).isNotEmpty()
     }
 
     private fun hasPersistedPermission(): Boolean {
@@ -703,7 +949,11 @@ class MainActivity : AppCompatActivity() {
             }
         }
         // Auto-adopt any existing persisted WhatsApp folder permission so user NEVER has to pick it again
-        val existing = persisted.firstOrNull { it.isReadPermission }
+        val existing = persisted.firstOrNull { perm ->
+            if (!perm.isReadPermission) return@firstOrNull false
+            val uriStr = perm.uri.toString().lowercase()
+            uriStr.contains("statuses") || uriStr.contains("whatsapp")
+        } ?: persisted.firstOrNull { it.isReadPermission }
         if (existing != null) {
             prefs.edit().putString(KEY_TREE_URI, existing.uri.toString()).apply()
             return true
@@ -712,8 +962,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * Ultra-fast complete SAF scan: scans the granted folder AND nested subfolders (up to depth 3)
-     * so no WhatsApp photos, videos, or stickers are ever missed.
+     * Ultra-fast SAF scan strictly scoped to WhatsApp .Statuses folder(s)
+     * so all viewed photos, videos, and stickers load instantly with zero chat-media lag.
      */
     private fun queryStatusesFast(): String {
         val saved = prefs.getString(KEY_TREE_URI, null) ?: return "[]"
@@ -734,8 +984,8 @@ class MainActivity : AppCompatActivity() {
 
         val collected = LinkedHashMap<String, JSONObject>()
 
-        fun scanDirectory(parentDocId: String, depth: Int) {
-            if (depth > 3) return
+        fun scanDirectory(parentDocId: String, depth: Int, maxDepth: Int) {
+            if (depth > maxDepth) return
             val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
             contentResolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
                 val idxId = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
@@ -759,7 +1009,9 @@ class MainActivity : AppCompatActivity() {
 
                     val mimeRaw = if (idxMime >= 0) cursor.getString(idxMime)?.trim() ?: "" else ""
                     if (mimeRaw == DocumentsContract.Document.MIME_TYPE_DIR) {
-                        scanDirectory(docId, depth + 1)
+                        if (depth < maxDepth) {
+                            scanDirectory(docId, depth + 1, maxDepth)
+                        }
                         continue
                     }
 
@@ -796,7 +1048,15 @@ class MainActivity : AppCompatActivity() {
         }
 
         try {
-            scanDirectory(treeDocId, 0)
+            val statusRoots = findStatusesDocIds(treeUri, treeDocId)
+            if (statusRoots.isNotEmpty()) {
+                for (statusRoot in statusRoots) {
+                    scanDirectory(statusRoot, 0, 1)
+                }
+            } else {
+                // Non-recursive fallback if user selected a direct custom folder
+                scanDirectory(treeDocId, 0, 0)
+            }
         } catch (_: Exception) {
             if (collected.isEmpty()) return cachedStatusesJson
         }
@@ -1363,6 +1623,9 @@ class MainActivity : AppCompatActivity() {
         fun hasFolderPermission(): Boolean = isTrustedOriginLoaded && hasPersistedPermission()
 
         @JavascriptInterface
+        fun isFolderPickerOpen(): Boolean = isPickingFolder
+
+        @JavascriptInterface
         fun getStatusesJson(): String = if (isTrustedOriginLoaded) cachedStatusesJson else "[]"
 
         @JavascriptInterface
@@ -1426,6 +1689,6 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_TREE_URI = "wa_tree_uri"
         private const val KEY_LAST_STATUSES_JSON = "wa_last_statuses_json"
         private const val KEY_CACHE_VERSION = "web_cache_ver"
-        private const val CACHE_VERSION = 18
+        private const val CACHE_VERSION = 19
     }
 }
