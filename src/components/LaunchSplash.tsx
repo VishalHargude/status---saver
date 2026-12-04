@@ -33,7 +33,7 @@ export const LaunchSplash: React.FC<LaunchSplashProps> = ({ onComplete }) => {
           Status Saver
         </h1>
         <p className="mt-1.5 text-[11px] sm:text-xs font-normal tracking-wide text-white/85">
-          Powered by VidSaver.in
+          Powered By Bharat Tools
         </p>
       </div>
     </div>

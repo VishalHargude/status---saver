@@ -81,7 +81,7 @@ export const RevisitAdModal: React.FC<RevisitAdModalProps> = ({
               Status Saver
             </span>
             <span className="text-[11px] sm:text-[12px] font-medium text-white/95 whitespace-nowrap leading-[1.35] mt-0.5">
-              Powered by VidSaver.in
+              Powered By Bharat Tools
             </span>
           </span>
         </div>

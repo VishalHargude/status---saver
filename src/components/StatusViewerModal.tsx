@@ -635,7 +635,7 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
               Status Saver
             </span>
             <span className="text-[11px] sm:text-[12px] font-medium text-white/95 leading-[1.35] mt-0.5 whitespace-nowrap">
-              Powered by VidSaver.in
+              Powered By Bharat Tools
             </span>
           </span>
         </div>

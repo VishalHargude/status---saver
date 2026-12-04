@@ -1225,7 +1225,7 @@ export default function App() {
 
   const appShareUrl = 'https://status.vidsaver.in';
   const appShareMessage =
-    'Save WhatsApp Status Images, Videos & Stickers directly to your phone gallery with Status Saver (Powered by VidSaver.in)!\n\n' +
+    'Save WhatsApp Status Images, Videos & Stickers directly to your phone gallery with Status Saver (Powered By Bharat Tools)!\n\n' +
     appShareUrl;
 
   const handleShareApp = useCallback(async () => {
@@ -1289,7 +1289,7 @@ export default function App() {
           Status Saver
         </h1>
         <p className="mt-0.5 text-[11px] font-medium tracking-wide text-white/80">
-          Powered by VidSaver.in
+          Powered By Bharat Tools
         </p>
         <p className="mt-2 text-sm text-white/85">
           Reopen anytime to view and save new WhatsApp statuses.
@@ -1334,7 +1334,7 @@ export default function App() {
       <div ref={stickyHeaderRef} className="sticky top-0 z-30 bg-[#EA580C] shadow-sm">
         <header className="bg-[#EA580C] text-white pt-[env(safe-area-inset-top)]">
           <div className="mx-auto flex min-h-[68px] py-2 max-w-6xl items-center justify-between gap-2 sm:gap-4 px-3 sm:px-5">
-            {/* Zone 1: Prominent Status Saver Logo + Bigger Title + Uncut Powered by VidSaver.in */}
+            {/* Zone 1: Prominent Status Saver Logo + Bigger Title + Uncut Powered By Bharat Tools */}
             <button
               type="button"
               onClick={() => setActiveTab('images')}
@@ -1346,7 +1346,7 @@ export default function App() {
                   Status Saver
                 </span>
                 <span className="text-[11px] sm:text-[12px] font-medium text-white/95 leading-[1.35] mt-0.5 whitespace-nowrap">
-                  Powered by VidSaver.in
+                  Powered By Bharat Tools
                 </span>
               </span>
             </button>
@@ -1659,8 +1659,8 @@ export default function App() {
                                   </a>
                                 );
                                 // Native 60fps Google AdMob inline banners overlay [data-inline-ad-slot] in Android APK once loaded;
-                                // until then (and on Web/PWA), lazy IntersectionObserver AdSense slots ALSO try filling up to 4 strips!
-                                const useLiveAdSlot = !nativeInlineVisible && chunkIdx < 4;
+                                // until then (and on Web/PWA), lazy IntersectionObserver Google AdSense slots fill every 2-line strip!
+                                const useLiveAdSlot = !nativeInlineVisible;
                                 return (
                                   <div
                                     data-inline-ad-slot={chunkIdx}

@@ -46,7 +46,7 @@ export const AboutUsModal: React.FC<AboutUsModalProps> = ({
             Status Saver
           </h2>
           <p className="mt-1 text-[11px] font-normal tracking-wide text-white/90">
-            Powered by VidSaver.in
+            Powered By Bharat Tools
           </p>
         </div>
 
