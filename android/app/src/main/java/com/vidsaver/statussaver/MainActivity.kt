@@ -94,6 +94,9 @@ class MainActivity : AppCompatActivity() {
     private val inlineAdLoading = BooleanArray(INLINE_AD_POOL_SIZE)
     private val inlineAdLoadStartedMs = LongArray(INLINE_AD_POOL_SIZE)
     private val inlineAdRetryCounts = IntArray(INLINE_AD_POOL_SIZE)
+    private val inlineUsedPool = BooleanArray(INLINE_AD_POOL_SIZE)
+    @Volatile
+    private var pendingPostShareAd: Boolean = false
     @Volatile
     private var inlineSlots: List<InlineAdSlot> = emptyList()
     @Volatile
@@ -531,6 +534,22 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
+        // User just finished sharing / reposting a status to WhatsApp and returned to Status Saver -> show ad NOW (never before!)
+        if (pendingPostShareAd && leftAt > 0L) {
+            pendingPostShareAd = false
+            if (::webView.isInitialized) {
+                webView.postDelayed({
+                    if (!isFinishing && !isDestroyed && !isShowingNativeAd) {
+                        webView.evaluateJavascript(
+                            "window.__onPostShareReturn && window.__onPostShareReturn();",
+                            null
+                        )
+                    }
+                }, 260L)
+            }
+            return
+        }
+
         if (leftAt > 0L) {
             val awayMs = System.currentTimeMillis() - leftAt
             // Revisit Ad ON after 2s away — skipped ONLY during initial 5s app launch
@@ -787,10 +806,19 @@ class MainActivity : AppCompatActivity() {
     private fun updateInlineAdPositions(scrollY: Int = if (::webView.isInitialized) webView.scrollY else 0) {
         if (!::inlineAdClipContainer.isInitialized) return
         val slots = inlineSlots
-        val anyLoaded = inlineAdLoaded.any { it }
+        var anyLoaded = false
+        for (i in 0 until INLINE_AD_POOL_SIZE) {
+            if (inlineAdLoaded[i]) {
+                anyLoaded = true
+                break
+            }
+        }
         if (isInlineAdsSuppressed || slots.isEmpty() || !anyLoaded) {
             for (i in 0 until INLINE_AD_POOL_SIZE) {
-                inlineAdWrappers[i]?.visibility = View.INVISIBLE
+                val w = inlineAdWrappers[i]
+                if (w != null && w.visibility != View.INVISIBLE) {
+                    w.visibility = View.INVISIBLE
+                }
             }
             return
         }
@@ -808,45 +836,41 @@ class MainActivity : AppCompatActivity() {
         val visibleTop = inlineClipTopPx.toFloat()
         val visibleBottom = (containerH - bannerHeightPx).toFloat()
 
-        val visibleSlots = ArrayList<Pair<Int, InlineAdSlot>>(4)
-        for (idx in slots.indices) {
-            val s = slots[idx]
-            val screenTop = s.topPx - scrollY
-            val screenBottom = screenTop + s.heightPx
-            if (screenBottom > visibleTop - 16f && screenTop < visibleBottom + 16f) {
-                visibleSlots.add(idx to s)
-            }
+        // Zero-allocation scroll update loop (0 bytes allocated per pixel for locked 60/120fps fling!)
+        for (i in 0 until INLINE_AD_POOL_SIZE) {
+            inlineUsedPool[i] = false
         }
 
-        if (visibleSlots.isEmpty()) {
-            for (i in 0 until INLINE_AD_POOL_SIZE) {
-                inlineAdWrappers[i]?.visibility = View.INVISIBLE
-            }
-            return
-        }
+        for (slotIdx in slots.indices) {
+            val slot = slots[slotIdx]
+            val screenTop = slot.topPx - scrollY
+            val screenBottom = screenTop + slot.heightPx
+            if (screenBottom <= visibleTop - 16f || screenTop >= visibleBottom + 16f) continue
 
-        val usedPool = BooleanArray(INLINE_AD_POOL_SIZE)
-
-        for ((slotIdx, slot) in visibleSlots) {
             var poolIdx = slotIdx % INLINE_AD_POOL_SIZE
-            if (!inlineAdLoaded[poolIdx] || usedPool[poolIdx]) {
+            if (!inlineAdLoaded[poolIdx] || inlineUsedPool[poolIdx]) {
                 val alt = (poolIdx + 1) % INLINE_AD_POOL_SIZE
-                if (inlineAdLoaded[alt] && !usedPool[alt]) {
+                if (inlineAdLoaded[alt] && !inlineUsedPool[alt]) {
                     poolIdx = alt
                 } else {
                     continue
                 }
             }
             val wrapper = inlineAdWrappers[poolIdx] ?: continue
-            usedPool[poolIdx] = true
+            inlineUsedPool[poolIdx] = true
 
-            wrapper.translationY = (slot.topPx - scrollY) - visibleTop
-            wrapper.visibility = View.VISIBLE
+            wrapper.translationY = screenTop - visibleTop
+            if (wrapper.visibility != View.VISIBLE) {
+                wrapper.visibility = View.VISIBLE
+            }
         }
 
         for (i in 0 until INLINE_AD_POOL_SIZE) {
-            if (!usedPool[i]) {
-                inlineAdWrappers[i]?.visibility = View.INVISIBLE
+            if (!inlineUsedPool[i]) {
+                val w = inlineAdWrappers[i]
+                if (w != null && w.visibility != View.INVISIBLE) {
+                    w.visibility = View.INVISIBLE
+                }
             }
         }
     }
@@ -1916,64 +1940,87 @@ class MainActivity : AppCompatActivity() {
         mimeType: String,
         whatsappOnly: Boolean
     ): Boolean {
-        return try {
-            val sourceUri = resolveSourceUri(virtualUrl) ?: return false
-            val safeFileName = sanitizeFilename(filename)
-            val effectiveMime = resolveNormalizedMime(safeFileName, mimeType)
-            val shareDir = File(cacheDir, "shared_statuses").apply { mkdirs() }
-            val tempFile = File(shareDir, safeFileName)
-            // Enforce strict canonical path confinement inside shared_statuses directory
-            if (!tempFile.canonicalPath.startsWith(shareDir.canonicalPath + File.separator)) {
-                return false
-            }
+        val sourceUri = resolveSourceUri(virtualUrl) ?: return false
+        val safeFileName = sanitizeFilename(filename)
+        val effectiveMime = resolveNormalizedMime(safeFileName, mimeType)
+        val shareDir = File(cacheDir, "shared_statuses").apply { mkdirs() }
+        val tempFile = File(shareDir, safeFileName)
+        // Enforce strict canonical path confinement inside shared_statuses directory
+        val isSafePath = try {
+            tempFile.canonicalPath.startsWith(shareDir.canonicalPath + File.separator)
+        } catch (_: Exception) {
+            false
+        }
+        if (!isSafePath) return false
 
-            var copiedBytes = 0L
-            FileOutputStream(tempFile).use { output ->
-                copiedBytes = copyEntireSourceToOutput(sourceUri, output)
-            }
-            if (copiedBytes <= 0L || !tempFile.exists()) return false
+        // Copy media on background ioExecutor (ZERO UI/JS thread lag on large HD videos!)
+        // and mark pendingPostShareAd so full-page ad appears strictly AFTER user finishes sharing & returns
+        pendingPostShareAd = true
+        ioExecutor.execute {
+            try {
+                var copiedBytes = 0L
+                FileOutputStream(tempFile).use { output ->
+                    copiedBytes = copyEntireSourceToOutput(sourceUri, output)
+                }
+                if (copiedBytes <= 0L || !tempFile.exists()) {
+                    pendingPostShareAd = false
+                    return@execute
+                }
 
-            val shareUri = FileProvider.getUriForFile(
-                this,
-                "${packageName}.fileprovider",
-                tempFile
-            )
+                val shareUri = FileProvider.getUriForFile(
+                    this,
+                    "${packageName}.fileprovider",
+                    tempFile
+                )
 
-            val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                type = effectiveMime
-                putExtra(Intent.EXTRA_STREAM, shareUri)
-                clipData = ClipData.newRawUri("Status", shareUri)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
+                val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = effectiveMime
+                    putExtra(Intent.EXTRA_STREAM, shareUri)
+                    clipData = ClipData.newRawUri("Status", shareUri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
 
-            runOnUiThread {
-                if (whatsappOnly) {
-                    val launched = tryLaunchPackage(shareIntent, "com.whatsapp") ||
-                        tryLaunchPackage(shareIntent, "com.whatsapp.w4b")
-                    if (!launched) {
-                        shareIntent.setPackage(null)
-                        val chooser = Intent.createChooser(shareIntent, "Repost to WhatsApp Status").apply {
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) {
+                        pendingPostShareAd = false
+                        return@runOnUiThread
+                    }
+                    var started = false
+                    if (whatsappOnly) {
+                        val launched = tryLaunchPackage(shareIntent, "com.whatsapp") ||
+                            tryLaunchPackage(shareIntent, "com.whatsapp.w4b")
+                        if (launched) {
+                            started = true
+                        } else {
+                            shareIntent.setPackage(null)
+                            val chooser = Intent.createChooser(shareIntent, "Repost to WhatsApp Status").apply {
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }
+                            try {
+                                startActivity(chooser)
+                                started = true
+                            } catch (_: Exception) {
+                            }
+                        }
+                    } else {
+                        val chooser = Intent.createChooser(shareIntent, "Share Status").apply {
                             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                         }
                         try {
                             startActivity(chooser)
+                            started = true
                         } catch (_: Exception) {
                         }
                     }
-                } else {
-                    val chooser = Intent.createChooser(shareIntent, "Share Status").apply {
-                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    }
-                    try {
-                        startActivity(chooser)
-                    } catch (_: Exception) {
+                    if (!started) {
+                        pendingPostShareAd = false
                     }
                 }
+            } catch (_: Exception) {
+                pendingPostShareAd = false
             }
-            true
-        } catch (_: Exception) {
-            false
         }
+        return true
     }
 
     private fun tryLaunchPackage(baseIntent: Intent, pkg: String): Boolean {
@@ -2128,6 +2175,6 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_TREE_URI = "wa_tree_uri"
         private const val KEY_LAST_STATUSES_JSON = "wa_last_statuses_json"
         private const val KEY_CACHE_VERSION = "web_cache_ver"
-        private const val CACHE_VERSION = 24
+        private const val CACHE_VERSION = 25
     }
 }

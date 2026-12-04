@@ -104,8 +104,38 @@
   }
 }
 
+@keyframes tabSlideFromRight {
+  0% {
+    opacity: 0.4;
+    transform: translate3d(34px, 0, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes tabSlideFromLeft {
+  0% {
+    opacity: 0.4;
+    transform: translate3d(-34px, 0, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
 .animate-tab-enter {
   animation: tabEnterSmooth 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.animate-tab-slide-right {
+  animation: tabSlideFromRight 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.animate-tab-slide-left {
+  animation: tabSlideFromLeft 240ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 @media (prefers-reduced-motion: reduce) {

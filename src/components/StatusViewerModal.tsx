@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   Check,
   Download,
@@ -41,7 +41,7 @@ interface StatusViewerModalProps {
   onReshare: (item: StatusItem) => void;
 }
 
-const SLIDE_GAP_PX = 12;
+const SLIDE_GAP_PX = 16;
 const SWIPE_ANIM_MS = 260;
 const MIN_ZOOM = 1;
 const FULL_DOUBLE_TAP_ZOOM = 2.8;
@@ -157,28 +157,34 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
     return () => window.clearTimeout(timer);
   }, [showSwipeHint]);
 
-  const applyTrackX = useCallback((x: number, animate: boolean) => {
+  const applyTrackX = useCallback((x: number, animate: boolean, durationMs = SWIPE_ANIM_MS) => {
     dragXRef.current = x;
     const el = trackRef.current;
     if (!el) return;
     el.style.transition = animate
-      ? `transform ${SWIPE_ANIM_MS}ms cubic-bezier(0.22, 1, 0.36, 1)`
+      ? `transform ${durationMs}ms cubic-bezier(0.22, 1, 0.36, 1)`
       : 'none';
     el.style.transform = `translate3d(${x}px, 0, 0)`;
   }, []);
+
+  // Reset track to 0 synchronously AFTER React swaps activeIndex slide and BEFORE browser paint — ZERO 1-frame flash!
+  useLayoutEffect(() => {
+    applyTrackX(0, false);
+    isAnimatingRef.current = false;
+  }, [activeIndex, applyTrackX]);
 
   const resetZoom = useCallback(() => {
     setZoom(1);
     setPan({ x: 0, y: 0 });
   }, []);
 
-  // Smoothly animate the 3-slide carousel track to prev/next via GPU transform, then swap activeIndex with zero jump
+  // Smoothly animate the 3-slide carousel track to prev/next via GPU transform, then swap activeIndex with ZERO flash/jump
   const animateToSlide = useCallback(
-    (direction: 'next' | 'prev') => {
+    (direction: 'next' | 'prev', durationMs = SWIPE_ANIM_MS) => {
       if (isAnimatingRef.current || isFullPageAdOpen) return;
       const targetIndex = direction === 'next' ? activeIndex + 1 : activeIndex - 1;
       if (targetIndex < 0 || targetIndex >= items.length) {
-        applyTrackX(0, true);
+        applyTrackX(0, true, 220);
         return;
       }
 
@@ -188,20 +194,39 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
       isAnimatingRef.current = true;
       dismissSwipeHint();
       setIsDragging(false);
-      applyTrackX(targetOffset, true);
+      applyTrackX(targetOffset, true, durationMs);
 
-      if (swipeTimerRef.current) window.clearTimeout(swipeTimerRef.current);
-      swipeTimerRef.current = window.setTimeout(() => {
-        applyTrackX(0, false);
+      let completed = false;
+      const el = trackRef.current;
+
+      const finishSwap = () => {
+        if (completed) return;
+        completed = true;
+        if (swipeTimerRef.current) {
+          window.clearTimeout(swipeTimerRef.current);
+          swipeTimerRef.current = null;
+        }
+        el?.removeEventListener('transitionend', handleTransitionEnd);
         setMenuOpen(false);
         setVideoElapsed(0);
         setIsPlaying(true);
         resetZoom();
         onNavigate(targetIndex);
-        isAnimatingRef.current = false;
-        // Count every forward OR backward swipe toward the 5-swipe full-page ad
-        onSwipeStep();
-      }, SWIPE_ANIM_MS);
+        // Fire 5-status view counter right after slide commits cleanly
+        window.requestAnimationFrame(() => {
+          onSwipeStep();
+        });
+      };
+
+      const handleTransitionEnd = (ev: TransitionEvent) => {
+        if (ev.target === el && ev.propertyName === 'transform') {
+          finishSwap();
+        }
+      };
+
+      el?.addEventListener('transitionend', handleTransitionEnd);
+      if (swipeTimerRef.current) window.clearTimeout(swipeTimerRef.current);
+      swipeTimerRef.current = window.setTimeout(finishSwap, durationMs + 45);
     },
     [activeIndex, items.length, isFullPageAdOpen, dismissSwipeHint, applyTrackX, resetZoom, onNavigate, onSwipeStep]
   );
@@ -300,14 +325,18 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
   const finishHorizontalGesture = (finalDx: number, elapsedMs: number) => {
     const stageW = stageRef.current?.clientWidth || window.innerWidth;
     const velocity = Math.abs(finalDx) / Math.max(1, elapsedMs);
-    const threshold = Math.min(72, stageW * 0.17);
+    const threshold = Math.min(68, stageW * 0.16);
+    const remainingRatio = Math.max(0.25, 1 - Math.abs(finalDx) / Math.max(240, stageW));
+    const glideMs = Math.round(
+      Math.max(170, Math.min(265, (velocity > 0.65 ? 190 : 260) * (0.55 + remainingRatio * 0.45)))
+    );
 
-    if ((finalDx <= -threshold || (finalDx <= -24 && velocity > 0.30)) && nextItem) {
-      animateToSlide('next');
-    } else if ((finalDx >= threshold || (finalDx >= 24 && velocity > 0.30)) && prevItem) {
-      animateToSlide('prev');
+    if ((finalDx <= -threshold || (finalDx <= -22 && velocity > 0.28)) && nextItem) {
+      animateToSlide('next', glideMs);
+    } else if ((finalDx >= threshold || (finalDx >= 22 && velocity > 0.28)) && prevItem) {
+      animateToSlide('prev', glideMs);
     } else {
-      applyTrackX(0, true);
+      applyTrackX(0, true, 220);
     }
   };
 
@@ -463,6 +492,7 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
             src={slide.previewUrl}
             alt=""
             draggable={false}
+            loading="eager"
             decoding="async"
             referrerPolicy="no-referrer"
             style={
@@ -470,8 +500,9 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
                 ? {
                     transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoom})`,
                     transition: isDragging ? 'none' : 'transform 260ms cubic-bezier(0.22, 1, 0.36, 1)',
+                    backfaceVisibility: 'hidden',
                   }
-                : undefined
+                : { backfaceVisibility: 'hidden' }
             }
             className="h-full w-full object-contain p-6 sm:p-10 origin-center will-change-transform"
           />
@@ -488,7 +519,9 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
                 src={slide.thumbUrl}
                 alt=""
                 draggable={false}
+                loading="eager"
                 decoding="async"
+                style={{ backfaceVisibility: 'hidden' }}
                 className="h-full w-full object-contain"
               />
             ) : (
@@ -533,6 +566,7 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
           src={slide.previewUrl}
           alt=""
           draggable={false}
+          loading="eager"
           decoding="async"
           referrerPolicy="no-referrer"
           style={
@@ -540,8 +574,9 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
               ? {
                   transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoom})`,
                   transition: isDragging ? 'none' : 'transform 260ms cubic-bezier(0.22, 1, 0.36, 1)',
+                  backfaceVisibility: 'hidden',
                 }
-              : undefined
+              : { backfaceVisibility: 'hidden' }
           }
           className="h-full w-full object-contain origin-center will-change-transform"
         />

@@ -70,6 +70,7 @@ export default function App() {
     if (param === 'images' || param === 'videos' || param === 'stickers') return param;
     return 'images';
   });
+  const [tabSlideDir, setTabSlideDir] = useState<'none' | 'left' | 'right'>('none');
   const [gridCols, setGridCols] = useState<number>(() => {
     if (typeof window === 'undefined') return 2;
     if (window.innerWidth >= 768) return 4;
@@ -181,6 +182,7 @@ export default function App() {
   const statusViewsRef = useRef<number>(0);
   const isPickingWebFolderRef = useRef<boolean>(false);
   const isShowingNativeAdRef = useRef<boolean>(false);
+  const pendingWebPostShareAdRef = useRef<boolean>(false);
   const isInlineOverlaySuppressedRef = useRef<boolean>(true);
   const isOnline = useOnlineStatus();
 
@@ -456,6 +458,22 @@ export default function App() {
       setShowFullPageAd(true);
     };
 
+    // Post-share / post-repost ad: fires strictly AFTER user finishes sharing status in WhatsApp & returns!
+    window.__onPostShareReturn = () => {
+      const bridge = typeof window !== 'undefined' ? window.AndroidStatusBridge : undefined;
+      if (
+        isShowingNativeAdRef.current &&
+        bridge &&
+        typeof bridge.isInterstitialShowing === 'function' &&
+        !bridge.isInterstitialShowing()
+      ) {
+        isShowingNativeAdRef.current = false;
+      }
+      if (isShowingNativeAdRef.current) return;
+      hiddenAtRef.current = 0;
+      triggerFullPageAd({ bypassLaunchGrace: true, bypassCooldown: true });
+    };
+
     window.__onAppRevisit = (awayMs: number) => {
       const bridge = typeof window !== 'undefined' ? window.AndroidStatusBridge : undefined;
       if (
@@ -474,7 +492,7 @@ export default function App() {
     };
 
     const handleVisibilityRevisit = () => {
-      // Inside Native Android APK, MainActivity.onResume handles revisit strictly via __onAppRevisit
+      // Inside Native Android APK, MainActivity.onResume handles revisit & post-share strictly via native callbacks
       // so closing a native AdMob Interstitial NEVER triggers a second 5s fallback ad!
       if (typeof window !== 'undefined' && window.AndroidStatusBridge) {
         if (document.visibilityState === 'visible') {
@@ -493,6 +511,12 @@ export default function App() {
           hiddenAtRef.current = Date.now();
         }
       } else if (document.visibilityState === 'visible') {
+        if (pendingWebPostShareAdRef.current) {
+          pendingWebPostShareAdRef.current = false;
+          hiddenAtRef.current = 0;
+          triggerFullPageAd({ bypassLaunchGrace: true, bypassCooldown: true });
+          return;
+        }
         if (isPickingWebFolderRef.current || isShowingNativeAdRef.current) {
           isPickingWebFolderRef.current = false;
           isShowingNativeAdRef.current = false;
@@ -516,6 +540,7 @@ export default function App() {
     return () => {
       delete window.__onNativeInterstitialClosed;
       delete window.__onNativeInterstitialFailed;
+      delete window.__onPostShareReturn;
       delete window.__onAppRevisit;
       document.removeEventListener('visibilitychange', handleVisibilityRevisit);
     };
@@ -724,21 +749,38 @@ export default function App() {
     fileInputRef.current?.click();
   }, [waFolderHandle, syncFromHandle, applyLiveStatuses, showToast]);
 
+  const switchTab = useCallback(
+    (nextTab: TabKey) => {
+      const prevIdx = TAB_ORDER.indexOf(activeTab);
+      const nextIdx = TAB_ORDER.indexOf(nextTab);
+      if (prevIdx !== nextIdx) {
+        setTabSlideDir(nextIdx > prevIdx ? 'right' : 'left');
+      }
+      setActiveTab(nextTab);
+      setViewerIndex(null);
+      if (window.scrollY > 0) window.scrollTo(0, 0);
+    },
+    [activeTab]
+  );
+
   // Lightweight DOM transform helpers — ONLY active during touch drag so idle scrolling uses 0 GPU layers!
   const applyPagerTransform = useCallback((swipeX: number, dragging: boolean, tabIdx: number) => {
     const track = pagerTrackRef.current;
+    const vw = Math.max(320, viewportWidthRef.current);
     if (track) {
       if (dragging && swipeX !== 0) {
         track.style.transition = 'none';
-        track.style.transform = `translate3d(${Math.round(swipeX * 0.35)}px, 0, 0)`;
+        track.style.transform = `translate3d(${Math.round(swipeX * 0.55)}px, 0, 0)`;
+        track.style.opacity = String(Math.max(0.75, 1 - Math.abs(swipeX) / (vw * 2.4)));
       } else {
-        track.style.transition = 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1)';
+        track.style.transition =
+          'transform 230ms cubic-bezier(0.22, 1, 0.36, 1), opacity 200ms ease-out';
         track.style.transform = '';
+        track.style.opacity = '';
       }
     }
     const indicator = tabIndicatorRef.current;
     if (indicator) {
-      const vw = Math.max(320, viewportWidthRef.current);
       indicator.style.transition = dragging
         ? 'none'
         : 'transform 260ms cubic-bezier(0.22, 1, 0.36, 1)';
@@ -917,16 +959,16 @@ export default function App() {
       if (goNext) {
         const nextIdx = currentIdx + 1;
         applyPagerTransform(0, false, nextIdx);
+        setTabSlideDir('right');
         setActiveTab(TAB_ORDER[nextIdx]);
         setViewerIndex(null);
-        rotateScreenAds();
         if (window.scrollY > 0) window.scrollTo(0, 0);
       } else if (goPrev) {
         const prevIdx = currentIdx - 1;
         applyPagerTransform(0, false, prevIdx);
+        setTabSlideDir('left');
         setActiveTab(TAB_ORDER[prevIdx]);
         setViewerIndex(null);
-        rotateScreenAds();
         if (window.scrollY > 0) window.scrollTo(0, 0);
       } else {
         applyPagerTransform(0, false, currentIdx);
@@ -1064,24 +1106,33 @@ export default function App() {
       );
     };
 
-    window.__syncInlineAdSlots = measureAndSync;
-    const rafId = window.requestAnimationFrame(measureAndSync);
-    const settleTimer1 = window.setTimeout(measureAndSync, 280);
-    const settleTimer2 = window.setTimeout(measureAndSync, 950);
-    window.addEventListener('resize', measureAndSync);
+    let pendingRaf = 0;
+    const scheduleMeasure = () => {
+      if (pendingRaf) return;
+      pendingRaf = window.requestAnimationFrame(() => {
+        pendingRaf = 0;
+        measureAndSync();
+      });
+    };
+
+    window.__syncInlineAdSlots = scheduleMeasure;
+    scheduleMeasure();
+    const settleTimer1 = window.setTimeout(scheduleMeasure, 280);
+    const settleTimer2 = window.setTimeout(scheduleMeasure, 950);
+    window.addEventListener('resize', scheduleMeasure);
 
     let ro: ResizeObserver | null = null;
     if (typeof ResizeObserver !== 'undefined' && pagerTrackRef.current) {
-      ro = new ResizeObserver(() => measureAndSync());
+      ro = new ResizeObserver(scheduleMeasure);
       ro.observe(pagerTrackRef.current);
     }
 
     return () => {
       delete window.__syncInlineAdSlots;
-      window.cancelAnimationFrame(rafId);
+      if (pendingRaf) window.cancelAnimationFrame(pendingRaf);
       window.clearTimeout(settleTimer1);
       window.clearTimeout(settleTimer2);
-      window.removeEventListener('resize', measureAndSync);
+      window.removeEventListener('resize', scheduleMeasure);
       ro?.disconnect();
     };
   }, [activeTab, activeChunkCount, activeItems.length, gridCols, showSplash, viewerIndex, nativeInlineVisible]);
@@ -1117,11 +1168,24 @@ export default function App() {
   const handleShare = useCallback(
     async (item: StatusItem) => {
       try {
+        const isNativeApk = Boolean(
+          typeof window !== 'undefined' && window.AndroidStatusBridge?.shareStatus
+        );
         const status = await shareItemMedia(item, 'share');
         showToast(
           status === 'shared' ? 'Share opened' : 'Saved to Gallery — ready to share!'
         );
-        triggerFullPageAd({ bypassLaunchGrace: true, bypassCooldown: true });
+        // NEVER interrupt with an ad while WhatsApp / Share Sheet is opening!
+        // In Android APK, MainActivity.onResume triggers __onPostShareReturn strictly AFTER user returns.
+        if (!isNativeApk && status === 'shared') {
+          if (document.visibilityState === 'visible') {
+            window.setTimeout(() => {
+              triggerFullPageAd({ bypassLaunchGrace: true, bypassCooldown: true });
+            }, 300);
+          } else {
+            pendingWebPostShareAdRef.current = true;
+          }
+        }
       } catch {
         showToast('Could not open share right now.');
       }
@@ -1132,13 +1196,26 @@ export default function App() {
   const handleReshare = useCallback(
     async (item: StatusItem) => {
       try {
+        const isNativeApk = Boolean(
+          typeof window !== 'undefined' && window.AndroidStatusBridge?.shareStatus
+        );
         const status = await shareItemMedia(item, 'reshare');
         showToast(
           status === 'shared'
             ? 'Select WhatsApp → My Status to repost!'
             : 'Saved to Gallery — open WhatsApp Status to post!'
         );
-        triggerFullPageAd({ bypassLaunchGrace: true, bypassCooldown: true });
+        // NEVER interrupt with an ad while WhatsApp Status composer is opening!
+        // In Android APK, MainActivity.onResume triggers __onPostShareReturn strictly AFTER status is shared & user returns.
+        if (!isNativeApk && status === 'shared') {
+          if (document.visibilityState === 'visible') {
+            window.setTimeout(() => {
+              triggerFullPageAd({ bypassLaunchGrace: true, bypassCooldown: true });
+            }, 300);
+          } else {
+            pendingWebPostShareAdRef.current = true;
+          }
+        }
       } catch {
         showToast('Could not open WhatsApp repost right now.');
       }
@@ -1285,11 +1362,7 @@ export default function App() {
                   <button
                     key={key}
                     type="button"
-                    onClick={() => {
-                      setActiveTab(key);
-                      setViewerIndex(null);
-                      rotateScreenAds();
-                    }}
+                    onClick={() => switchTab(key)}
                     className={`relative inline-flex items-center gap-2 py-4 px-2.5 transition-all whitespace-nowrap shrink-0 cursor-pointer ${
                       active
                         ? 'text-white opacity-100'
@@ -1390,11 +1463,7 @@ export default function App() {
                 <button
                   key={key}
                   type="button"
-                  onClick={() => {
-                    setActiveTab(key);
-                    setViewerIndex(null);
-                    rotateScreenAds();
-                  }}
+                  onClick={() => switchTab(key)}
                   className={`relative flex items-center justify-center min-h-[54px] px-1.5 transition-colors duration-200 whitespace-nowrap cursor-pointer ${
                     active ? 'text-white' : 'text-white/80'
                   }`}
@@ -1480,8 +1549,15 @@ export default function App() {
               const EmptyIcon =
                 tabKey === 'images' ? Images : tabKey === 'videos' ? Clapperboard : Sticker;
 
+              const slideAnimClass =
+                tabSlideDir === 'right'
+                  ? 'animate-tab-slide-right'
+                  : tabSlideDir === 'left'
+                    ? 'animate-tab-slide-left'
+                    : 'animate-tab-enter';
+
               return (
-                <main key={tabKey} className="w-full min-h-[65vh] animate-tab-enter">
+                <main key={tabKey} className={`w-full min-h-[65vh] ${slideAnimClass}`}>
                   <div className="mx-auto w-full max-w-6xl px-1.5 sm:px-3 py-2 sm:py-3 pb-[72px]">
                     {tabItems.length === 0 ? (
                       hasPermission ? (

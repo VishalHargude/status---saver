@@ -45,6 +45,7 @@ declare global {
     __syncInlineAdSlots?: () => void;
     __handleAppBack?: () => boolean;
     __onAppRevisit?: (awayMs: number) => void;
+    __onPostShareReturn?: () => void;
     __onNativeInterstitialClosed?: () => void;
     __onNativeInterstitialFailed?: () => void;
   }
