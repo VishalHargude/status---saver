@@ -41,6 +41,8 @@ declare global {
       setInlineAdsSuppressed?: (suppressed: boolean) => void;
     };
     __nativeAdMobBannerLoaded?: boolean;
+    __nativeAdMobInlineLoaded?: boolean;
+    __syncInlineAdSlots?: () => void;
     __handleAppBack?: () => boolean;
     __onAppRevisit?: (awayMs: number) => void;
     __onNativeInterstitialClosed?: () => void;

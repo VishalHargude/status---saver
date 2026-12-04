@@ -258,11 +258,12 @@ class MainActivity : AppCompatActivity() {
         bannerHeightPx = (60 * density).toInt()
         inlineClipTopPx = (122 * density).toInt()
 
-        // Clipped inline ad host between sticky Bhagwa header and bottom banner for 60fps 2-line Google AdMob strips
+        // Clipped inline ad host between sticky Bhagwa header and bottom banner for 60fps 2-line Google AdMob strips.
+        // Keep VISIBLE always (transparent, non-clickable) so child AdViews NEVER suffer Android double-INVISIBLE WebView blanking!
         inlineAdClipContainer = FrameLayout(this).apply {
             clipChildren = true
             clipToPadding = true
-            visibility = View.INVISIBLE
+            visibility = View.VISIBLE
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT
@@ -428,6 +429,8 @@ class MainActivity : AppCompatActivity() {
                 if (isTrustedOriginLoaded) {
                     pushStatusesAsync()
                     notifyWebBannerState(isNativeBannerLoaded)
+                    notifyWebInlineState(inlineAdLoaded.any { it })
+                    requestWebInlineSlotSync()
                     if (!hasPersistedPermission() && !isPickingFolder && pendingPermissionFeedback != null) {
                         val reason = pendingPermissionFeedback!!
                         pendingPermissionFeedback = null
@@ -563,7 +566,10 @@ class MainActivity : AppCompatActivity() {
                     if (!isFinishing && !isDestroyed) {
                         loadNativeBottomBanner()
                         loadInterstitialAd()
-                        loadAllInlineAds()
+                        // Stagger inline 2-line banner loads cleanly after bottom banner so AdMob never throttles simultaneous requests
+                        if (::rootLayout.isInitialized) {
+                            rootLayout.postDelayed({ loadAllInlineAds() }, 1_800L)
+                        }
                     }
                 }
             }
@@ -577,6 +583,7 @@ class MainActivity : AppCompatActivity() {
         val radiusPx = 12f * density
         val strokePx = maxOf(1, (1f * density).toInt())
         val borderColor = Color.parseColor("#F5D4BC")
+        val sideMarginPx = (6 * density).toInt()
 
         for (i in 0 until INLINE_AD_POOL_SIZE) {
             val cardBg = GradientDrawable().apply {
@@ -585,16 +592,19 @@ class MainActivity : AppCompatActivity() {
                 setColor(Color.WHITE)
                 setStroke(strokePx, borderColor)
             }
+            // IMPORTANT: Do NOT set clipToOutline = true on a parent of AdView (causes blank Chromium surface on Android 12-15!)
             val wrapper = FrameLayout(this).apply {
                 background = cardBg
-                clipToOutline = true
                 clipChildren = true
                 visibility = View.INVISIBLE
                 layoutParams = FrameLayout.LayoutParams(
                     FrameLayout.LayoutParams.MATCH_PARENT,
                     bannerHeightPx,
                     Gravity.TOP or Gravity.START
-                )
+                ).apply {
+                    leftMargin = sideMarginPx
+                    rightMargin = sideMarginPx
+                }
             }
             inlineAdWrappers[i] = wrapper
             inlineAdClipContainer.addView(wrapper)
@@ -602,18 +612,22 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun loadAllInlineAds() {
-        for (i in 0 until INLINE_AD_POOL_SIZE) {
-            if (!inlineAdLoaded[i] && !inlineAdLoading[i]) {
-                // Stagger slot 1 slightly by 1.2s so AdMob serves distinct creatives for adjacent 2-line strips
-                val delayMs = if (i == 0) 300L else 1_500L
-                if (::rootLayout.isInitialized) {
-                    rootLayout.postDelayed({ loadInlineAdSlot(i, useInlineAdaptive = false) }, delayMs)
-                }
+        if (isFinishing || isDestroyed || !isMobileAdsInitialized) return
+        if (!inlineAdLoaded[0] && !inlineAdLoading[0]) {
+            loadInlineAdSlot(0, useStandardBanner = false)
+        }
+        if (INLINE_AD_POOL_SIZE > 1 && !inlineAdLoaded[1] && !inlineAdLoading[1]) {
+            if (::rootLayout.isInitialized) {
+                rootLayout.postDelayed({
+                    if (!inlineAdLoaded[1] && !inlineAdLoading[1]) {
+                        loadInlineAdSlot(1, useStandardBanner = true)
+                    }
+                }, 2_800L)
             }
         }
     }
 
-    private fun loadInlineAdSlot(poolIdx: Int, useInlineAdaptive: Boolean) {
+    private fun loadInlineAdSlot(poolIdx: Int, useStandardBanner: Boolean) {
         if (poolIdx !in 0 until INLINE_AD_POOL_SIZE) return
         if (isFinishing || isDestroyed || !isMobileAdsInitialized || inlineAdLoading[poolIdx] || inlineAdLoaded[poolIdx]) return
         val wrapper = inlineAdWrappers[poolIdx] ?: return
@@ -630,13 +644,13 @@ class MainActivity : AppCompatActivity() {
                 val availWidthPx =
                     if (contentContainer.width > 0) contentContainer.width
                     else resources.displayMetrics.widthPixels
-                val adWidthDp = maxOf(320, ((availWidthPx - (14 * density).toInt()) / density).toInt())
-                // Standard 320x50 Banner first for maximum fill rate & crisp fit inside 60dp 2-line strips;
-                // alternate with Inline Adaptive (max 58dp) on retry
-                val chosenSize = if (useInlineAdaptive) {
-                    AdSize.getInlineAdaptiveBannerAdSize(adWidthDp, 58)
-                } else {
+                // Cap Anchored Adaptive width at 384dp so height is ALWAYS <= 60dp and matches the proven bottom banner format!
+                val rawWidthDp = ((availWidthPx - (14 * density).toInt()) / density).toInt()
+                val adWidthDp = minOf(384, maxOf(320, rawWidthDp))
+                val chosenSize = if (useStandardBanner) {
                     AdSize.BANNER
+                } else {
+                    AdSize.getCurrentOrientationAnchoredAdaptiveBannerAdSize(this, adWidthDp)
                 }
 
                 inlineAdViews[poolIdx]?.destroy()
@@ -650,7 +664,19 @@ class MainActivity : AppCompatActivity() {
                             inlineAdLoading[poolIdx] = false
                             inlineAdLoaded[poolIdx] = true
                             inlineAdRetryCounts[poolIdx] = 0
+                            notifyWebInlineState(true)
+                            if (inlineSlots.isEmpty()) {
+                                requestWebInlineSlotSync()
+                            }
                             updateInlineAdPositions()
+                            // Kick off pool slot 1 smoothly once slot 0 succeeds
+                            if (poolIdx == 0 && INLINE_AD_POOL_SIZE > 1 && !inlineAdLoaded[1] && !inlineAdLoading[1]) {
+                                rootLayout.postDelayed({
+                                    if (!inlineAdLoaded[1] && !inlineAdLoading[1]) {
+                                        loadInlineAdSlot(1, useStandardBanner = true)
+                                    }
+                                }, 1_200L)
+                            }
                         }
 
                         override fun onAdFailedToLoad(adError: LoadAdError) {
@@ -658,12 +684,12 @@ class MainActivity : AppCompatActivity() {
                             if (!inlineAdLoaded[poolIdx]) {
                                 inlineAdRetryCounts[poolIdx] += 1
                                 val retries = inlineAdRetryCounts[poolIdx]
-                                val nextAdaptive = (retries % 2 == 1)
-                                val retryDelayMs = if (retries <= 3) 8_000L else 18_000L
+                                val nextStandard = !useStandardBanner
+                                val retryDelayMs = if (retries <= 3) 6_000L else 15_000L
                                 if (::rootLayout.isInitialized) {
                                     rootLayout.postDelayed({
                                         if (!inlineAdLoaded[poolIdx] && !inlineAdLoading[poolIdx]) {
-                                            loadInlineAdSlot(poolIdx, useInlineAdaptive = nextAdaptive)
+                                            loadInlineAdSlot(poolIdx, useStandardBanner = nextStandard)
                                         }
                                     }, retryDelayMs)
                                 }
@@ -694,6 +720,26 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun notifyWebInlineState(loaded: Boolean) {
+        if (!::webView.isInitialized) return
+        webView.post {
+            webView.evaluateJavascript(
+                "window.__nativeAdMobInlineLoaded=$loaded;window.dispatchEvent(new CustomEvent('native-admob-inline',{detail:{loaded:$loaded}}));",
+                null
+            )
+        }
+    }
+
+    private fun requestWebInlineSlotSync() {
+        if (!::webView.isInitialized) return
+        webView.post {
+            webView.evaluateJavascript(
+                "window.__syncInlineAdSlots && window.__syncInlineAdSlots();",
+                null
+            )
+        }
+    }
+
     private fun updateInlineSlotsFromWeb(headerHeightCss: Float, dpr: Float, slotsJson: String) {
         val scale = if (dpr > 0.5f) dpr else resources.displayMetrics.density
         val parsed = ArrayList<InlineAdSlot>()
@@ -716,6 +762,24 @@ class MainActivity : AppCompatActivity() {
         runOnUiThread {
             inlineClipTopPx = nextClipTop
             inlineSlots = parsed
+            // Update wrapper dimensions ONCE when layout changes (NEVER during scroll!)
+            val firstSlot = parsed.firstOrNull()
+            if (firstSlot != null) {
+                val targetW = maxOf(1, firstSlot.widthPx.toInt())
+                val targetH = maxOf(bannerHeightPx, firstSlot.heightPx.toInt())
+                val targetLeft = maxOf(0, firstSlot.leftPx.toInt())
+                for (i in 0 until INLINE_AD_POOL_SIZE) {
+                    val wrapper = inlineAdWrappers[i] ?: continue
+                    val lp = wrapper.layoutParams as? FrameLayout.LayoutParams ?: continue
+                    if (lp.width != targetW || lp.height != targetH || lp.leftMargin != targetLeft) {
+                        lp.width = targetW
+                        lp.height = targetH
+                        lp.leftMargin = targetLeft
+                        lp.rightMargin = 0
+                        wrapper.layoutParams = lp
+                    }
+                }
+            }
             updateInlineAdPositions()
         }
     }
@@ -725,7 +789,6 @@ class MainActivity : AppCompatActivity() {
         val slots = inlineSlots
         val anyLoaded = inlineAdLoaded.any { it }
         if (isInlineAdsSuppressed || slots.isEmpty() || !anyLoaded) {
-            inlineAdClipContainer.visibility = View.INVISIBLE
             for (i in 0 until INLINE_AD_POOL_SIZE) {
                 inlineAdWrappers[i]?.visibility = View.INVISIBLE
             }
@@ -750,20 +813,18 @@ class MainActivity : AppCompatActivity() {
             val s = slots[idx]
             val screenTop = s.topPx - scrollY
             val screenBottom = screenTop + s.heightPx
-            if (screenBottom > visibleTop - 12f && screenTop < visibleBottom + 12f) {
+            if (screenBottom > visibleTop - 16f && screenTop < visibleBottom + 16f) {
                 visibleSlots.add(idx to s)
             }
         }
 
         if (visibleSlots.isEmpty()) {
-            inlineAdClipContainer.visibility = View.INVISIBLE
             for (i in 0 until INLINE_AD_POOL_SIZE) {
                 inlineAdWrappers[i]?.visibility = View.INVISIBLE
             }
             return
         }
 
-        inlineAdClipContainer.visibility = View.VISIBLE
         val usedPool = BooleanArray(INLINE_AD_POOL_SIZE)
 
         for ((slotIdx, slot) in visibleSlots) {
@@ -779,16 +840,6 @@ class MainActivity : AppCompatActivity() {
             val wrapper = inlineAdWrappers[poolIdx] ?: continue
             usedPool[poolIdx] = true
 
-            val targetW = maxOf(1, slot.widthPx.toInt())
-            val targetH = maxOf(1, slot.heightPx.toInt())
-            val lp = wrapper.layoutParams as? FrameLayout.LayoutParams
-            if (lp != null && (lp.width != targetW || lp.height != targetH)) {
-                lp.width = targetW
-                lp.height = targetH
-                wrapper.layoutParams = lp
-            }
-
-            wrapper.translationX = slot.leftPx
             wrapper.translationY = (slot.topPx - scrollY) - visibleTop
             wrapper.visibility = View.VISIBLE
         }
@@ -958,6 +1009,10 @@ class MainActivity : AppCompatActivity() {
                             updateBannerVisibility()
                             updateInlineAdPositions()
                             notifyWebBannerState(true)
+                            // Trigger inline 2-line banners right after bottom banner succeeds
+                            if (::rootLayout.isInitialized) {
+                                rootLayout.postDelayed({ loadAllInlineAds() }, 600L)
+                            }
                         }
 
                         override fun onAdFailedToLoad(adError: LoadAdError) {
@@ -2073,6 +2128,6 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_TREE_URI = "wa_tree_uri"
         private const val KEY_LAST_STATUSES_JSON = "wa_last_statuses_json"
         private const val KEY_CACHE_VERSION = "web_cache_ver"
-        private const val CACHE_VERSION = 23
+        private const val CACHE_VERSION = 24
     }
 }

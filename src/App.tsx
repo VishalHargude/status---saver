@@ -128,6 +128,11 @@ export default function App() {
     );
   });
 
+  const [nativeInlineVisible, setNativeInlineVisible] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return Boolean(window.__nativeAdMobInlineLoaded);
+  });
+
   useEffect(() => {
     const syncNativeBanner = () => {
       const bridge = typeof window !== 'undefined' ? window.AndroidStatusBridge : undefined;
@@ -136,6 +141,7 @@ export default function App() {
           (bridge && typeof bridge.hasNativeBannerAd === 'function' && bridge.hasNativeBannerAd())
       );
       setNativeBannerVisible(loaded);
+      setNativeInlineVisible(Boolean(window.__nativeAdMobInlineLoaded));
     };
 
     const handleNativeBannerEvent = (event: Event) => {
@@ -143,9 +149,18 @@ export default function App() {
       setNativeBannerVisible(Boolean(custom.detail?.loaded));
     };
 
+    const handleNativeInlineEvent = (event: Event) => {
+      const custom = event as CustomEvent<{ loaded?: boolean }>;
+      setNativeInlineVisible(Boolean(custom.detail?.loaded));
+    };
+
     syncNativeBanner();
     window.addEventListener('native-admob-banner', handleNativeBannerEvent);
-    return () => window.removeEventListener('native-admob-banner', handleNativeBannerEvent);
+    window.addEventListener('native-admob-inline', handleNativeInlineEvent);
+    return () => {
+      window.removeEventListener('native-admob-banner', handleNativeBannerEvent);
+      window.removeEventListener('native-admob-inline', handleNativeInlineEvent);
+    };
   }, []);
 
   const rotateScreenAds = useCallback(() => {
@@ -1049,15 +1064,27 @@ export default function App() {
       );
     };
 
+    window.__syncInlineAdSlots = measureAndSync;
     const rafId = window.requestAnimationFrame(measureAndSync);
-    const settleTimer = window.setTimeout(measureAndSync, 260);
+    const settleTimer1 = window.setTimeout(measureAndSync, 280);
+    const settleTimer2 = window.setTimeout(measureAndSync, 950);
     window.addEventListener('resize', measureAndSync);
+
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined' && pagerTrackRef.current) {
+      ro = new ResizeObserver(() => measureAndSync());
+      ro.observe(pagerTrackRef.current);
+    }
+
     return () => {
+      delete window.__syncInlineAdSlots;
       window.cancelAnimationFrame(rafId);
-      window.clearTimeout(settleTimer);
+      window.clearTimeout(settleTimer1);
+      window.clearTimeout(settleTimer2);
       window.removeEventListener('resize', measureAndSync);
+      ro?.disconnect();
     };
-  }, [activeTab, activeChunkCount, activeItems.length, gridCols, showSplash, viewerIndex]);
+  }, [activeTab, activeChunkCount, activeItems.length, gridCols, showSplash, viewerIndex, nativeInlineVisible]);
 
   const handleSaveToGallery = useCallback(
     async (item: StatusItem) => {
@@ -1555,13 +1582,9 @@ export default function App() {
                                     </span>
                                   </a>
                                 );
-                                // In Android APK v1.3.7+, native 60fps Google AdMob banners overlay [data-inline-ad-slot] directly;
-                                // on Web/PWA, lazy IntersectionObserver AdSense slots fill up to 4 strips per tab
-                                const hasNativeInlineAds = Boolean(
-                                  typeof window !== 'undefined' &&
-                                    window.AndroidStatusBridge?.setInlineAdSlots
-                                );
-                                const useLiveAdSlot = !hasNativeInlineAds && chunkIdx < 4;
+                                // Native 60fps Google AdMob inline banners overlay [data-inline-ad-slot] in Android APK once loaded;
+                                // until then (and on Web/PWA), lazy IntersectionObserver AdSense slots ALSO try filling up to 4 strips!
+                                const useLiveAdSlot = !nativeInlineVisible && chunkIdx < 4;
                                 return (
                                   <div
                                     data-inline-ad-slot={chunkIdx}
