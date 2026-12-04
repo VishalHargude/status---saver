@@ -55,10 +55,11 @@ import { useOnlineStatus } from './hooks/useOnlineStatus';
 const PULL_THRESHOLD = 62;
 const MAX_PULL_DISTANCE = 108;
 const TAB_SWIPE_THRESHOLD = 52;
-const IDLE_FULL_AD_MS = 45_000;
-const REVISIT_AWAY_MS = 8_000;
-const LAUNCH_AD_GRACE_MS = 10_000;
-const FULL_AD_COOLDOWN_MS = 45_000;
+const IDLE_FULL_AD_MS = 30_000;
+const REVISIT_AWAY_MS = 2_000;
+const LAUNCH_AD_GRACE_MS = 5_000;
+const FULL_AD_COOLDOWN_MS = 2_000;
+const STATUS_VIEWS_PER_FULL_AD = 5;
 const TAB_ORDER: TabKey[] = ['images', 'videos', 'stickers'];
 
 export default function App() {
@@ -153,6 +154,7 @@ export default function App() {
 
   const [toast, setToast] = useState<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const stickyHeaderRef = useRef<HTMLDivElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const lastLiveSignatureRef = useRef<string>(
@@ -161,9 +163,24 @@ export default function App() {
   const appOpenedAtRef = useRef<number>(Date.now());
   const hiddenAtRef = useRef<number>(0);
   const lastFullAdAtRef = useRef<number>(0);
+  const statusViewsRef = useRef<number>(0);
   const isPickingWebFolderRef = useRef<boolean>(false);
   const isShowingNativeAdRef = useRef<boolean>(false);
+  const isInlineOverlaySuppressedRef = useRef<boolean>(true);
   const isOnline = useOnlineStatus();
+
+  const isInlineOverlaySuppressed =
+    showSplash ||
+    showPermissionPrompt ||
+    showFullPageAd ||
+    showExitModal ||
+    showAbout ||
+    showShareAppModal ||
+    exitedScreen ||
+    menuOpen ||
+    viewerIndex !== null ||
+    isRefreshing;
+  isInlineOverlaySuppressedRef.current = isInlineOverlaySuppressed;
 
   // Hide native bottom banner cleanly while splash or any modal dialog is active
   useEffect(() => {
@@ -187,35 +204,63 @@ export default function App() {
     exitedScreen,
   ]);
 
-  const triggerFullPageAd = useCallback(() => {
+  // Hide native inline 2-line AdMob banners whenever viewer, menu, modal, splash, or refresh is active
+  useEffect(() => {
     const bridge = typeof window !== 'undefined' ? window.AndroidStatusBridge : undefined;
-    if (
-      isShowingNativeAdRef.current &&
-      bridge &&
-      typeof bridge.isInterstitialShowing === 'function' &&
-      !bridge.isInterstitialShowing()
-    ) {
-      isShowingNativeAdRef.current = false;
-    }
-    if (backStateRef.current.showFullPageAd || isShowingNativeAdRef.current) return;
-    const now = Date.now();
-    if (now - appOpenedAtRef.current < LAUNCH_AD_GRACE_MS) return;
-    if (lastFullAdAtRef.current > 0 && now - lastFullAdAtRef.current < FULL_AD_COOLDOWN_MS) return;
-    hiddenAtRef.current = 0;
-    lastFullAdAtRef.current = now;
-    setAdSeed((prev) => prev + 1);
+    bridge?.setInlineAdsSuppressed?.(isInlineOverlaySuppressed);
+  }, [isInlineOverlaySuppressed]);
 
-    // Show real native Google AdMob Interstitial Ad in Android APK when preloaded & ready
-    if (bridge && typeof bridge.showInterstitialAd === 'function') {
-      if (bridge.showInterstitialAd()) {
-        isShowingNativeAdRef.current = true;
-        hiddenAtRef.current = 0;
-        return;
+  const triggerFullPageAd = useCallback(
+    (options?: { bypassLaunchGrace?: boolean; bypassCooldown?: boolean }): boolean => {
+      const bridge = typeof window !== 'undefined' ? window.AndroidStatusBridge : undefined;
+      if (
+        isShowingNativeAdRef.current &&
+        bridge &&
+        typeof bridge.isInterstitialShowing === 'function' &&
+        !bridge.isInterstitialShowing()
+      ) {
+        isShowingNativeAdRef.current = false;
+      }
+      if (backStateRef.current.showFullPageAd || isShowingNativeAdRef.current) return false;
+      const now = Date.now();
+      if (!options?.bypassLaunchGrace && now - appOpenedAtRef.current < LAUNCH_AD_GRACE_MS) {
+        return false;
+      }
+      if (
+        !options?.bypassCooldown &&
+        lastFullAdAtRef.current > 0 &&
+        now - lastFullAdAtRef.current < FULL_AD_COOLDOWN_MS
+      ) {
+        return false;
+      }
+      hiddenAtRef.current = 0;
+      lastFullAdAtRef.current = now;
+      setAdSeed((prev) => prev + 1);
+
+      // Show real native Google AdMob Interstitial Ad in Android APK when preloaded & ready
+      if (bridge && typeof bridge.showInterstitialAd === 'function') {
+        if (bridge.showInterstitialAd()) {
+          isShowingNativeAdRef.current = true;
+          hiddenAtRef.current = 0;
+          return true;
+        }
+      }
+
+      setShowFullPageAd(true);
+      return true;
+    },
+    []
+  );
+
+  // Trigger full-page ad on EVERY 5 statuses viewed (forward swipe, backward swipe, OR opening cards from home!)
+  const recordStatusView = useCallback(() => {
+    statusViewsRef.current += 1;
+    if (statusViewsRef.current >= STATUS_VIEWS_PER_FULL_AD) {
+      if (triggerFullPageAd({ bypassLaunchGrace: true, bypassCooldown: true })) {
+        statusViewsRef.current = 0;
       }
     }
-
-    setShowFullPageAd(true);
-  }, []);
+  }, [triggerFullPageAd]);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -380,7 +425,7 @@ export default function App() {
     return () => window.removeEventListener('resize', updateCols);
   }, []);
 
-  // Revisit Ad (8s+ away, 45s cooldown, skipped during first 10s launch, folder picker, & native AdMob interstitial)
+  // Revisit Ad (2s+ away, skipped during initial 5s launch, folder picker, & native AdMob interstitial)
   useEffect(() => {
     window.__onNativeInterstitialClosed = () => {
       isShowingNativeAdRef.current = false;
@@ -389,11 +434,27 @@ export default function App() {
       window.dispatchEvent(new Event('native-ad-closed'));
     };
 
+    // If native AdMob interstitial fails to display, seamlessly open web full-page ad so NO ad is ever lost
+    window.__onNativeInterstitialFailed = () => {
+      isShowingNativeAdRef.current = false;
+      hiddenAtRef.current = 0;
+      setShowFullPageAd(true);
+    };
+
     window.__onAppRevisit = (awayMs: number) => {
+      const bridge = typeof window !== 'undefined' ? window.AndroidStatusBridge : undefined;
+      if (
+        isShowingNativeAdRef.current &&
+        bridge &&
+        typeof bridge.isInterstitialShowing === 'function' &&
+        !bridge.isInterstitialShowing()
+      ) {
+        isShowingNativeAdRef.current = false;
+      }
       if (isShowingNativeAdRef.current) return;
       if (Date.now() - appOpenedAtRef.current < LAUNCH_AD_GRACE_MS) return;
       if (awayMs >= REVISIT_AWAY_MS && !showSplash && !showPermissionPrompt) {
-        triggerFullPageAd();
+        triggerFullPageAd({ bypassCooldown: true });
       }
     };
 
@@ -430,7 +491,7 @@ export default function App() {
             return;
           }
           if (awayMs >= REVISIT_AWAY_MS && !showSplash && !showPermissionPrompt) {
-            triggerFullPageAd();
+            triggerFullPageAd({ bypassCooldown: true });
           }
         }
       }
@@ -439,6 +500,7 @@ export default function App() {
     document.addEventListener('visibilitychange', handleVisibilityRevisit);
     return () => {
       delete window.__onNativeInterstitialClosed;
+      delete window.__onNativeInterstitialFailed;
       delete window.__onAppRevisit;
       document.removeEventListener('visibilitychange', handleVisibilityRevisit);
     };
@@ -453,6 +515,15 @@ export default function App() {
     const scheduleIdleAd = () => {
       if (idleTimer !== null) window.clearTimeout(idleTimer);
       idleTimer = window.setTimeout(() => {
+        const bridge = typeof window !== 'undefined' ? window.AndroidStatusBridge : undefined;
+        if (
+          isShowingNativeAdRef.current &&
+          bridge &&
+          typeof bridge.isInterstitialShowing === 'function' &&
+          !bridge.isInterstitialShowing()
+        ) {
+          isShowingNativeAdRef.current = false;
+        }
         if (document.visibilityState !== 'visible' || isShowingNativeAdRef.current) {
           scheduleIdleAd();
           return;
@@ -465,7 +536,7 @@ export default function App() {
           scheduleIdleAd();
           return;
         }
-        triggerFullPageAd();
+        triggerFullPageAd({ bypassLaunchGrace: true });
       }, IDLE_FULL_AD_MS);
     };
 
@@ -767,8 +838,10 @@ export default function App() {
       if (gestureAxisRef.current === 'none' && (absX > 9 || absY > 9)) {
         if (absX > absY * 1.15) {
           gestureAxisRef.current = 'tab';
+          window.AndroidStatusBridge?.setInlineAdsSuppressed?.(true);
         } else if (deltaY > 0 && window.scrollY <= 1 && !isRefreshing) {
           gestureAxisRef.current = 'pull';
+          window.AndroidStatusBridge?.setInlineAdsSuppressed?.(true);
         } else {
           // Normal vertical page scroll — release gesture tracking immediately for native 60fps scroll
           isPullingRef.current = false;
@@ -843,6 +916,11 @@ export default function App() {
       } else {
         applyPagerTransform(0, false, currentIdx);
       }
+      window.setTimeout(() => {
+        if (!isInlineOverlaySuppressedRef.current) {
+          window.AndroidStatusBridge?.setInlineAdsSuppressed?.(false);
+        }
+      }, 240);
       return;
     }
 
@@ -854,6 +932,11 @@ export default function App() {
       } else {
         pullDistanceRef.current = 0;
         applyPullTransform(0, false, false);
+        window.setTimeout(() => {
+          if (!isInlineOverlaySuppressedRef.current) {
+            window.AndroidStatusBridge?.setInlineAdsSuppressed?.(false);
+          }
+        }, 250);
       }
     }
   }, [activeTab, applyPagerTransform, applyPullTransform, handlePullRefresh, rotateScreenAds]);
@@ -908,8 +991,10 @@ export default function App() {
       setActiveTab(targetTab);
       rotateScreenAds();
       setViewerIndex(idx >= 0 ? idx : 0);
+      // Opening any status card also counts toward the 5-status full-page ad rule
+      recordStatusView();
     },
-    [rotateScreenAds]
+    [rotateScreenAds, recordStatusView]
   );
 
   const activeTabIndex = TAB_ORDER.indexOf(activeTab);
@@ -933,6 +1018,46 @@ export default function App() {
       stickers: buildChunks(itemsByTab.stickers),
     };
   }, [itemsByTab, gridCols]);
+
+  // Sync exact document-space positions of 2-line inline ad strips to Android APK ONCE on layout change
+  // (ZERO JS bridge calls during vertical scrolling — native UI thread tracks WebView.scrollY at 60/120fps!)
+  const activeChunkCount = chunksByTab[activeTab].length;
+  useEffect(() => {
+    const bridge = typeof window !== 'undefined' ? window.AndroidStatusBridge : undefined;
+    if (!bridge || typeof bridge.setInlineAdSlots !== 'function') return;
+
+    const measureAndSync = () => {
+      const headerBottom = stickyHeaderRef.current?.getBoundingClientRect().bottom ?? 122;
+      const scrollY = window.scrollY || 0;
+      const nodes = document.querySelectorAll<HTMLElement>('[data-inline-ad-slot]');
+      const slots: { top: number; left: number; width: number; height: number }[] = [];
+      nodes.forEach((el) => {
+        const r = el.getBoundingClientRect();
+        if (r.width > 40 && r.height > 20) {
+          slots.push({
+            top: Math.round(r.top + scrollY),
+            left: Math.round(r.left),
+            width: Math.round(r.width),
+            height: Math.round(r.height),
+          });
+        }
+      });
+      bridge.setInlineAdSlots?.(
+        Math.round(headerBottom),
+        window.devicePixelRatio || 1,
+        JSON.stringify(slots)
+      );
+    };
+
+    const rafId = window.requestAnimationFrame(measureAndSync);
+    const settleTimer = window.setTimeout(measureAndSync, 260);
+    window.addEventListener('resize', measureAndSync);
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      window.clearTimeout(settleTimer);
+      window.removeEventListener('resize', measureAndSync);
+    };
+  }, [activeTab, activeChunkCount, activeItems.length, gridCols, showSplash, viewerIndex]);
 
   const handleSaveToGallery = useCallback(
     async (item: StatusItem) => {
@@ -969,7 +1094,7 @@ export default function App() {
         showToast(
           status === 'shared' ? 'Share opened' : 'Saved to Gallery — ready to share!'
         );
-        triggerFullPageAd();
+        triggerFullPageAd({ bypassLaunchGrace: true, bypassCooldown: true });
       } catch {
         showToast('Could not open share right now.');
       }
@@ -986,7 +1111,7 @@ export default function App() {
             ? 'Select WhatsApp → My Status to repost!'
             : 'Saved to Gallery — open WhatsApp Status to post!'
         );
-        triggerFullPageAd();
+        triggerFullPageAd({ bypassLaunchGrace: true, bypassCooldown: true });
       } catch {
         showToast('Could not open WhatsApp repost right now.');
       }
@@ -1086,6 +1211,7 @@ export default function App() {
       onTouchStart={handleTouchStart}
       onTouchMove={handleTouchMove}
       onTouchEnd={handleTouchEnd}
+      onTouchCancel={handleTouchEnd}
     >
       {/* Hidden multi-file picker for loading WhatsApp status media on mobile */}
       <input
@@ -1101,7 +1227,7 @@ export default function App() {
       {showSplash && <LaunchSplash onComplete={() => setShowSplash(false)} />}
 
       {/* Unified Solid Bhagwa #EA580C Branding Bar + Tabs — 100% Seamless with Top Phone Strip */}
-      <div className="sticky top-0 z-30 bg-[#EA580C] shadow-sm">
+      <div ref={stickyHeaderRef} className="sticky top-0 z-30 bg-[#EA580C] shadow-sm">
         <header className="bg-[#EA580C] text-white pt-[env(safe-area-inset-top)]">
           <div className="mx-auto flex min-h-[68px] py-2 max-w-6xl items-center justify-between gap-2 sm:gap-4 px-3 sm:px-5">
             {/* Zone 1: Prominent Status Saver Logo + Bigger Title + Uncut Powered by VidSaver.in */}
@@ -1328,7 +1454,7 @@ export default function App() {
                 tabKey === 'images' ? Images : tabKey === 'videos' ? Clapperboard : Sticker;
 
               return (
-                <main key={tabKey} className="w-full min-h-[65vh]">
+                <main key={tabKey} className="w-full min-h-[65vh] animate-tab-enter">
                   <div className="mx-auto w-full max-w-6xl px-1.5 sm:px-3 py-2 sm:py-3 pb-[72px]">
                     {tabItems.length === 0 ? (
                       hasPermission ? (
@@ -1429,10 +1555,18 @@ export default function App() {
                                     </span>
                                   </a>
                                 );
-                                // Cap live AdSense iframes to first 2 strips per tab to keep mobile scroll 100% silky smooth
-                                const useLiveAdSlot = chunkIdx < 2;
+                                // In Android APK v1.3.7+, native 60fps Google AdMob banners overlay [data-inline-ad-slot] directly;
+                                // on Web/PWA, lazy IntersectionObserver AdSense slots fill up to 4 strips per tab
+                                const hasNativeInlineAds = Boolean(
+                                  typeof window !== 'undefined' &&
+                                    window.AndroidStatusBridge?.setInlineAdSlots
+                                );
+                                const useLiveAdSlot = !hasNativeInlineAds && chunkIdx < 4;
                                 return (
-                                  <div className="h-[60px] overflow-hidden rounded-xl border border-[#F5D4BC] bg-white shadow-2xs">
+                                  <div
+                                    data-inline-ad-slot={chunkIdx}
+                                    className="h-[60px] overflow-hidden rounded-xl border border-[#F5D4BC] bg-white shadow-2xs"
+                                  >
                                     {useLiveAdSlot ? (
                                       <AdSenseSlot
                                         slotId={ADSENSE_SLOTS.infeed}
@@ -1678,7 +1812,7 @@ export default function App() {
         </div>
       )}
 
-      {/* Fullscreen Viewer + Smooth 3-Slide Swipe + 6-Swipe Ad */}
+      {/* Fullscreen Viewer + Smooth 60-120fps 3-Slide Swipe + 5-Swipe Ad */}
       {viewerIndex !== null && (
         <StatusViewerModal
           items={activeItems}
@@ -1693,7 +1827,7 @@ export default function App() {
             rotateScreenAds();
           }}
           onNavigate={(nextIdx) => setViewerIndex(nextIdx)}
-          onTriggerFullPageAd={triggerFullPageAd}
+          onSwipeStep={recordStatusView}
           onSave={handleSaveToGallery}
           onShare={handleShare}
           onReshare={handleReshare}

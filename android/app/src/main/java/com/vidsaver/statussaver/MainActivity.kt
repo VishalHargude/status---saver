@@ -10,6 +10,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Point
+import android.graphics.drawable.GradientDrawable
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
@@ -72,13 +73,33 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 class MainActivity : AppCompatActivity() {
 
+    private data class InlineAdSlot(
+        val topPx: Float,
+        val leftPx: Float,
+        val widthPx: Float,
+        val heightPx: Float
+    )
+
     private lateinit var rootLayout: LinearLayout
     private lateinit var statusBarSpacer: View
     private lateinit var contentContainer: FrameLayout
     private lateinit var webView: WebView
+    private lateinit var inlineAdClipContainer: FrameLayout
     private lateinit var adBannerContainer: FrameLayout
     private lateinit var navBarSpacer: View
     private var adView: AdView? = null
+    private val inlineAdWrappers = arrayOfNulls<FrameLayout>(INLINE_AD_POOL_SIZE)
+    private val inlineAdViews = arrayOfNulls<AdView>(INLINE_AD_POOL_SIZE)
+    private val inlineAdLoaded = BooleanArray(INLINE_AD_POOL_SIZE)
+    private val inlineAdLoading = BooleanArray(INLINE_AD_POOL_SIZE)
+    private val inlineAdLoadStartedMs = LongArray(INLINE_AD_POOL_SIZE)
+    private val inlineAdRetryCounts = IntArray(INLINE_AD_POOL_SIZE)
+    @Volatile
+    private var inlineSlots: List<InlineAdSlot> = emptyList()
+    @Volatile
+    private var inlineClipTopPx: Int = 0
+    @Volatile
+    private var isInlineAdsSuppressed: Boolean = true
     @Volatile
     private var isMobileAdsInitialized: Boolean = false
     @Volatile
@@ -235,6 +256,21 @@ class MainActivity : AppCompatActivity() {
         val density = resources.displayMetrics.density
         val creamBg = Color.parseColor("#FFF8F3")
         bannerHeightPx = (60 * density).toInt()
+        inlineClipTopPx = (122 * density).toInt()
+
+        // Clipped inline ad host between sticky Bhagwa header and bottom banner for 60fps 2-line Google AdMob strips
+        inlineAdClipContainer = FrameLayout(this).apply {
+            clipChildren = true
+            clipToPadding = true
+            visibility = View.INVISIBLE
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            ).apply {
+                topMargin = inlineClipTopPx
+                bottomMargin = bannerHeightPx
+            }
+        }
 
         // Always keep adBannerContainer laid out at full width x exact 60dp height (INVISIBLE until loaded)
         // so AdMob NEVER gets 0x0 dp while WebView's bottom strip stays seamlessly visible underneath!
@@ -250,7 +286,14 @@ class MainActivity : AppCompatActivity() {
         }
 
         contentContainer.addView(webView)
+        contentContainer.addView(inlineAdClipContainer)
         contentContainer.addView(adBannerContainer)
+        initInlineAdPool()
+
+        // Native UI-thread scroll sync (<0.05ms, ZERO JS bridge overhead during scrolling!)
+        webView.setOnScrollChangeListener { _, _, scrollY, _, _ ->
+            updateInlineAdPositions(scrollY)
+        }
 
         navBarSpacer = View(this).apply {
             setBackgroundColor(creamBg)
@@ -430,6 +473,9 @@ class MainActivity : AppCompatActivity() {
 
     override fun onPause() {
         adView?.pause()
+        for (i in 0 until INLINE_AD_POOL_SIZE) {
+            inlineAdViews[i]?.pause()
+        }
         super.onPause()
         if (!isPickingFolder && !isShowingNativeAd) {
             leftAppAtMs = System.currentTimeMillis()
@@ -439,12 +485,20 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         adView?.resume()
+        for (i in 0 until INLINE_AD_POOL_SIZE) {
+            inlineAdViews[i]?.resume()
+        }
         val now = System.currentTimeMillis()
         if (isLoadingBanner && now - bannerLoadStartedAtMs > 25_000L) {
             isLoadingBanner = false
         }
         if (isLoadingInterstitial && now - interstitialLoadStartedAtMs > 25_000L) {
             isLoadingInterstitial = false
+        }
+        for (i in 0 until INLINE_AD_POOL_SIZE) {
+            if (inlineAdLoading[i] && now - inlineAdLoadStartedMs[i] > 25_000L) {
+                inlineAdLoading[i] = false
+            }
         }
         if (isMobileAdsInitialized) {
             if (!isNativeBannerLoaded && !isLoadingBanner) {
@@ -453,8 +507,10 @@ class MainActivity : AppCompatActivity() {
             if (interstitialAd == null && !isLoadingInterstitial) {
                 loadInterstitialAd()
             }
+            loadAllInlineAds()
         }
         updateBannerVisibility()
+        updateInlineAdPositions()
         pushStatusesAsync(force = false)
         applyFullscreenMode(isFullscreenMode)
 
@@ -474,9 +530,9 @@ class MainActivity : AppCompatActivity() {
 
         if (leftAt > 0L) {
             val awayMs = System.currentTimeMillis() - leftAt
-            // Revisit Ad ON after 8s away — skipped during initial 10s app launch so user is never irritated
+            // Revisit Ad ON after 2s away — skipped ONLY during initial 5s app launch
             val sinceLaunchMs = System.currentTimeMillis() - appStartedAtMs
-            if (sinceLaunchMs >= 10_000L && awayMs >= 8_000L && ::webView.isInitialized) {
+            if (sinceLaunchMs >= 5_000L && awayMs >= 2_000L && ::webView.isInitialized) {
                 webView.post {
                     webView.evaluateJavascript(
                         "window.__onAppRevisit && window.__onAppRevisit($awayMs);",
@@ -490,6 +546,10 @@ class MainActivity : AppCompatActivity() {
     override fun onDestroy() {
         adView?.destroy()
         adView = null
+        for (i in 0 until INLINE_AD_POOL_SIZE) {
+            inlineAdViews[i]?.destroy()
+            inlineAdViews[i] = null
+        }
         interstitialAd = null
         ioExecutor.shutdownNow()
         super.onDestroy()
@@ -503,11 +563,240 @@ class MainActivity : AppCompatActivity() {
                     if (!isFinishing && !isDestroyed) {
                         loadNativeBottomBanner()
                         loadInterstitialAd()
+                        loadAllInlineAds()
                     }
                 }
             }
         } catch (_: Exception) {
             // AdMob unavailable
+        }
+    }
+
+    private fun initInlineAdPool() {
+        val density = resources.displayMetrics.density
+        val radiusPx = 12f * density
+        val strokePx = maxOf(1, (1f * density).toInt())
+        val borderColor = Color.parseColor("#F5D4BC")
+
+        for (i in 0 until INLINE_AD_POOL_SIZE) {
+            val cardBg = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = radiusPx
+                setColor(Color.WHITE)
+                setStroke(strokePx, borderColor)
+            }
+            val wrapper = FrameLayout(this).apply {
+                background = cardBg
+                clipToOutline = true
+                clipChildren = true
+                visibility = View.INVISIBLE
+                layoutParams = FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    bannerHeightPx,
+                    Gravity.TOP or Gravity.START
+                )
+            }
+            inlineAdWrappers[i] = wrapper
+            inlineAdClipContainer.addView(wrapper)
+        }
+    }
+
+    private fun loadAllInlineAds() {
+        for (i in 0 until INLINE_AD_POOL_SIZE) {
+            if (!inlineAdLoaded[i] && !inlineAdLoading[i]) {
+                // Stagger slot 1 slightly by 1.2s so AdMob serves distinct creatives for adjacent 2-line strips
+                val delayMs = if (i == 0) 300L else 1_500L
+                if (::rootLayout.isInitialized) {
+                    rootLayout.postDelayed({ loadInlineAdSlot(i, useInlineAdaptive = false) }, delayMs)
+                }
+            }
+        }
+    }
+
+    private fun loadInlineAdSlot(poolIdx: Int, useInlineAdaptive: Boolean) {
+        if (poolIdx !in 0 until INLINE_AD_POOL_SIZE) return
+        if (isFinishing || isDestroyed || !isMobileAdsInitialized || inlineAdLoading[poolIdx] || inlineAdLoaded[poolIdx]) return
+        val wrapper = inlineAdWrappers[poolIdx] ?: return
+        inlineAdLoading[poolIdx] = true
+        inlineAdLoadStartedMs[poolIdx] = System.currentTimeMillis()
+
+        wrapper.post {
+            if (isFinishing || isDestroyed || inlineAdLoaded[poolIdx]) {
+                inlineAdLoading[poolIdx] = false
+                return@post
+            }
+            try {
+                val density = resources.displayMetrics.density
+                val availWidthPx =
+                    if (contentContainer.width > 0) contentContainer.width
+                    else resources.displayMetrics.widthPixels
+                val adWidthDp = maxOf(320, ((availWidthPx - (14 * density).toInt()) / density).toInt())
+                // Standard 320x50 Banner first for maximum fill rate & crisp fit inside 60dp 2-line strips;
+                // alternate with Inline Adaptive (max 58dp) on retry
+                val chosenSize = if (useInlineAdaptive) {
+                    AdSize.getInlineAdaptiveBannerAdSize(adWidthDp, 58)
+                } else {
+                    AdSize.BANNER
+                }
+
+                inlineAdViews[poolIdx]?.destroy()
+                inlineAdViews[poolIdx] = null
+
+                val banner = AdView(this).apply {
+                    adUnitId = ADMOB_BOTTOM_BANNER_ID
+                    setAdSize(chosenSize)
+                    adListener = object : AdListener() {
+                        override fun onAdLoaded() {
+                            inlineAdLoading[poolIdx] = false
+                            inlineAdLoaded[poolIdx] = true
+                            inlineAdRetryCounts[poolIdx] = 0
+                            updateInlineAdPositions()
+                        }
+
+                        override fun onAdFailedToLoad(adError: LoadAdError) {
+                            inlineAdLoading[poolIdx] = false
+                            if (!inlineAdLoaded[poolIdx]) {
+                                inlineAdRetryCounts[poolIdx] += 1
+                                val retries = inlineAdRetryCounts[poolIdx]
+                                val nextAdaptive = (retries % 2 == 1)
+                                val retryDelayMs = if (retries <= 3) 8_000L else 18_000L
+                                if (::rootLayout.isInitialized) {
+                                    rootLayout.postDelayed({
+                                        if (!inlineAdLoaded[poolIdx] && !inlineAdLoading[poolIdx]) {
+                                            loadInlineAdSlot(poolIdx, useInlineAdaptive = nextAdaptive)
+                                        }
+                                    }, retryDelayMs)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                inlineAdViews[poolIdx] = banner
+                wrapper.removeAllViews()
+                wrapper.addView(
+                    banner,
+                    FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.WRAP_CONTENT,
+                        FrameLayout.LayoutParams.WRAP_CONTENT,
+                        Gravity.CENTER
+                    )
+                )
+                banner.post {
+                    if (!isFinishing && !isDestroyed && inlineAdViews[poolIdx] === banner) {
+                        banner.loadAd(AdRequest.Builder().build())
+                    }
+                }
+            } catch (_: Exception) {
+                inlineAdLoading[poolIdx] = false
+                inlineAdLoaded[poolIdx] = false
+            }
+        }
+    }
+
+    private fun updateInlineSlotsFromWeb(headerHeightCss: Float, dpr: Float, slotsJson: String) {
+        val scale = if (dpr > 0.5f) dpr else resources.displayMetrics.density
+        val parsed = ArrayList<InlineAdSlot>()
+        try {
+            val arr = JSONArray(slotsJson)
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val top = obj.optDouble("top", -1.0).toFloat() * scale
+                val left = obj.optDouble("left", 0.0).toFloat() * scale
+                val width = obj.optDouble("width", 0.0).toFloat() * scale
+                val height = obj.optDouble("height", 60.0).toFloat() * scale
+                if (top >= 0f && width > 40f && height > 20f) {
+                    parsed.add(InlineAdSlot(top, left, width, height))
+                }
+            }
+        } catch (_: Exception) {
+            return
+        }
+        val nextClipTop = maxOf(0, (headerHeightCss * scale).toInt())
+        runOnUiThread {
+            inlineClipTopPx = nextClipTop
+            inlineSlots = parsed
+            updateInlineAdPositions()
+        }
+    }
+
+    private fun updateInlineAdPositions(scrollY: Int = if (::webView.isInitialized) webView.scrollY else 0) {
+        if (!::inlineAdClipContainer.isInitialized) return
+        val slots = inlineSlots
+        val anyLoaded = inlineAdLoaded.any { it }
+        if (isInlineAdsSuppressed || slots.isEmpty() || !anyLoaded) {
+            inlineAdClipContainer.visibility = View.INVISIBLE
+            for (i in 0 until INLINE_AD_POOL_SIZE) {
+                inlineAdWrappers[i]?.visibility = View.INVISIBLE
+            }
+            return
+        }
+
+        val clipLp = inlineAdClipContainer.layoutParams as? FrameLayout.LayoutParams
+        if (clipLp != null && (clipLp.topMargin != inlineClipTopPx || clipLp.bottomMargin != bannerHeightPx)) {
+            clipLp.topMargin = inlineClipTopPx
+            clipLp.bottomMargin = bannerHeightPx
+            inlineAdClipContainer.layoutParams = clipLp
+        }
+
+        val containerH =
+            if (contentContainer.height > 0) contentContainer.height
+            else resources.displayMetrics.heightPixels
+        val visibleTop = inlineClipTopPx.toFloat()
+        val visibleBottom = (containerH - bannerHeightPx).toFloat()
+
+        val visibleSlots = ArrayList<Pair<Int, InlineAdSlot>>(4)
+        for (idx in slots.indices) {
+            val s = slots[idx]
+            val screenTop = s.topPx - scrollY
+            val screenBottom = screenTop + s.heightPx
+            if (screenBottom > visibleTop - 12f && screenTop < visibleBottom + 12f) {
+                visibleSlots.add(idx to s)
+            }
+        }
+
+        if (visibleSlots.isEmpty()) {
+            inlineAdClipContainer.visibility = View.INVISIBLE
+            for (i in 0 until INLINE_AD_POOL_SIZE) {
+                inlineAdWrappers[i]?.visibility = View.INVISIBLE
+            }
+            return
+        }
+
+        inlineAdClipContainer.visibility = View.VISIBLE
+        val usedPool = BooleanArray(INLINE_AD_POOL_SIZE)
+
+        for ((slotIdx, slot) in visibleSlots) {
+            var poolIdx = slotIdx % INLINE_AD_POOL_SIZE
+            if (!inlineAdLoaded[poolIdx] || usedPool[poolIdx]) {
+                val alt = (poolIdx + 1) % INLINE_AD_POOL_SIZE
+                if (inlineAdLoaded[alt] && !usedPool[alt]) {
+                    poolIdx = alt
+                } else {
+                    continue
+                }
+            }
+            val wrapper = inlineAdWrappers[poolIdx] ?: continue
+            usedPool[poolIdx] = true
+
+            val targetW = maxOf(1, slot.widthPx.toInt())
+            val targetH = maxOf(1, slot.heightPx.toInt())
+            val lp = wrapper.layoutParams as? FrameLayout.LayoutParams
+            if (lp != null && (lp.width != targetW || lp.height != targetH)) {
+                lp.width = targetW
+                lp.height = targetH
+                wrapper.layoutParams = lp
+            }
+
+            wrapper.translationX = slot.leftPx
+            wrapper.translationY = (slot.topPx - scrollY) - visibleTop
+            wrapper.visibility = View.VISIBLE
+        }
+
+        for (i in 0 until INLINE_AD_POOL_SIZE) {
+            if (!usedPool[i]) {
+                inlineAdWrappers[i]?.visibility = View.INVISIBLE
+            }
         }
     }
 
@@ -531,11 +820,11 @@ class MainActivity : AppCompatActivity() {
                         isLoadingInterstitial = false
                         interstitialAd = null
                         interstitialRetryCount += 1
-                        // Fast retry (6s -> 12s -> 20s) so real Google AdMob Interstitial is always ready
+                        // Fast retry (4s -> 8s -> 15s) so real Google AdMob Interstitial is always ready
                         val retryDelayMs = when {
-                            interstitialRetryCount <= 2 -> 6_000L
-                            interstitialRetryCount <= 5 -> 12_000L
-                            else -> 20_000L
+                            interstitialRetryCount <= 2 -> 4_000L
+                            interstitialRetryCount <= 5 -> 8_000L
+                            else -> 15_000L
                         }
                         if (::rootLayout.isInitialized) {
                             rootLayout.postDelayed({ loadInterstitialAd() }, retryDelayMs)
@@ -565,6 +854,8 @@ class MainActivity : AppCompatActivity() {
             readyAd.fullScreenContentCallback = object : FullScreenContentCallback() {
                 override fun onAdShowedFullScreenContent() {
                     isShowingNativeAd = true
+                    // Pre-load the NEXT interstitial immediately while user views this one!
+                    loadInterstitialAd()
                 }
 
                 override fun onAdDismissedFullScreenContent() {
@@ -577,7 +868,7 @@ class MainActivity : AppCompatActivity() {
                 override fun onAdFailedToShowFullScreenContent(adError: AdError) {
                     isShowingNativeAd = false
                     leftAppAtMs = 0L
-                    notifyWebInterstitialClosed()
+                    notifyWebInterstitialFailed()
                     loadInterstitialAd()
                 }
             }
@@ -586,7 +877,7 @@ class MainActivity : AppCompatActivity() {
             } catch (_: Exception) {
                 isShowingNativeAd = false
                 leftAppAtMs = 0L
-                notifyWebInterstitialClosed()
+                notifyWebInterstitialFailed()
                 loadInterstitialAd()
             }
         }
@@ -598,6 +889,16 @@ class MainActivity : AppCompatActivity() {
         webView.post {
             webView.evaluateJavascript(
                 "window.__onNativeInterstitialClosed && window.__onNativeInterstitialClosed();",
+                null
+            )
+        }
+    }
+
+    private fun notifyWebInterstitialFailed() {
+        if (!::webView.isInitialized) return
+        webView.post {
+            webView.evaluateJavascript(
+                "window.__onNativeInterstitialFailed && window.__onNativeInterstitialFailed();",
                 null
             )
         }
@@ -655,6 +956,7 @@ class MainActivity : AppCompatActivity() {
                             isNativeBannerLoaded = true
                             bannerRetryCount = 0
                             updateBannerVisibility()
+                            updateInlineAdPositions()
                             notifyWebBannerState(true)
                         }
 
@@ -1749,15 +2051,28 @@ class MainActivity : AppCompatActivity() {
             isBottomBannerSuppressed = suppressed
             runOnUiThread { updateBannerVisibility() }
         }
+
+        @JavascriptInterface
+        fun setInlineAdSlots(headerHeightCss: Float, dpr: Float, slotsJson: String) {
+            if (!isTrustedOriginLoaded) return
+            updateInlineSlotsFromWeb(headerHeightCss, dpr, slotsJson)
+        }
+
+        @JavascriptInterface
+        fun setInlineAdsSuppressed(suppressed: Boolean) {
+            isInlineAdsSuppressed = suppressed
+            runOnUiThread { updateInlineAdPositions() }
+        }
     }
 
     companion object {
         private const val EXPECTED_PACKAGE_NAME = "com.vidsaver.statussaver"
         private const val ADMOB_BOTTOM_BANNER_ID = "ca-app-pub-9124179274908260/9392729034"
         private const val ADMOB_INTERSTITIAL_ID = "ca-app-pub-9124179274908260/1690653780"
+        private const val INLINE_AD_POOL_SIZE = 2
         private const val KEY_TREE_URI = "wa_tree_uri"
         private const val KEY_LAST_STATUSES_JSON = "wa_last_statuses_json"
         private const val KEY_CACHE_VERSION = "web_cache_ver"
-        private const val CACHE_VERSION = 21
+        private const val CACHE_VERSION = 23
     }
 }

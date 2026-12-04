@@ -93,6 +93,21 @@
   animation: swipeHintNudge 1.3s ease-in-out 2;
 }
 
+@keyframes tabEnterSmooth {
+  0% {
+    opacity: 0.72;
+    transform: translate3d(0, 8px, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.animate-tab-enter {
+  animation: tabEnterSmooth 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;

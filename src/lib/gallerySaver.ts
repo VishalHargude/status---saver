@@ -37,11 +37,14 @@ declare global {
       showInterstitialAd?: () => boolean;
       isInterstitialShowing?: () => boolean;
       setBottomBannerSuppressed?: (suppressed: boolean) => void;
+      setInlineAdSlots?: (headerHeightCss: number, dpr: number, slotsJson: string) => void;
+      setInlineAdsSuppressed?: (suppressed: boolean) => void;
     };
     __nativeAdMobBannerLoaded?: boolean;
     __handleAppBack?: () => boolean;
     __onAppRevisit?: (awayMs: number) => void;
     __onNativeInterstitialClosed?: () => void;
+    __onNativeInterstitialFailed?: () => void;
   }
   interface FileSystemDirectoryHandle {
     queryPermission?: (descriptor?: { mode?: 'read' | 'readwrite' }) => Promise<PermissionState>;

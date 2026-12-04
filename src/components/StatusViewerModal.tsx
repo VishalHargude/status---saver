@@ -35,15 +35,14 @@ interface StatusViewerModalProps {
   nativeBannerVisible?: boolean;
   onClose: () => void;
   onNavigate: (nextIndex: number) => void;
-  onTriggerFullPageAd: () => void;
+  onSwipeStep: () => void;
   onSave: (item: StatusItem) => void;
   onShare: (item: StatusItem) => void;
   onReshare: (item: StatusItem) => void;
 }
 
-const SWIPES_PER_FULL_AD = 6;
 const SLIDE_GAP_PX = 12;
-const SWIPE_ANIM_MS = 240;
+const SWIPE_ANIM_MS = 260;
 const MIN_ZOOM = 1;
 const FULL_DOUBLE_TAP_ZOOM = 2.8;
 const MAX_ZOOM = 4;
@@ -69,7 +68,7 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
   nativeBannerVisible = false,
   onClose,
   onNavigate,
-  onTriggerFullPageAd,
+  onSwipeStep,
   onSave,
   onShare,
   onReshare,
@@ -78,16 +77,13 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
   const prevItem = activeIndex > 0 ? items[activeIndex - 1] : null;
   const nextItem = activeIndex < items.length - 1 ? items[activeIndex + 1] : null;
 
-  const [viewerAdTick, setViewerAdTick] = useState<number>(0);
   const [menuOpen, setMenuOpen] = useState<boolean>(false);
   const [isPlaying, setIsPlaying] = useState<boolean>(true);
   const [videoElapsed, setVideoElapsed] = useState<number>(0);
 
-  // Zoom, Pan & Smooth 3-Slide Carousel state
+  // Zoom, Pan & Zero-Re-Render 60-120fps 3-Slide Carousel state
   const [zoom, setZoom] = useState<number>(1);
   const [pan, setPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
-  const [dragX, setDragX] = useState<number>(0);
-  const [trackTransition, setTrackTransition] = useState<boolean>(false);
   const [isDragging, setIsDragging] = useState<boolean>(false);
 
   // One-time swipe discovery hint
@@ -101,8 +97,9 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
   });
 
   const stageRef = useRef<HTMLDivElement | null>(null);
+  const trackRef = useRef<HTMLDivElement | null>(null);
+  const dragXRef = useRef<number>(0);
   const videoRef = useRef<HTMLVideoElement | null>(null);
-  const swipesSinceAdRef = useRef<number>(0);
   const isAnimatingRef = useRef<boolean>(false);
   const swipeTimerRef = useRef<number | null>(null);
   const pinchStartDistRef = useRef<number | null>(null);
@@ -160,19 +157,28 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
     return () => window.clearTimeout(timer);
   }, [showSwipeHint]);
 
+  const applyTrackX = useCallback((x: number, animate: boolean) => {
+    dragXRef.current = x;
+    const el = trackRef.current;
+    if (!el) return;
+    el.style.transition = animate
+      ? `transform ${SWIPE_ANIM_MS}ms cubic-bezier(0.22, 1, 0.36, 1)`
+      : 'none';
+    el.style.transform = `translate3d(${x}px, 0, 0)`;
+  }, []);
+
   const resetZoom = useCallback(() => {
     setZoom(1);
     setPan({ x: 0, y: 0 });
   }, []);
 
-  // Smoothly animate the 3-slide carousel track to prev/next, then swap activeIndex with zero jump
+  // Smoothly animate the 3-slide carousel track to prev/next via GPU transform, then swap activeIndex with zero jump
   const animateToSlide = useCallback(
     (direction: 'next' | 'prev') => {
       if (isAnimatingRef.current || isFullPageAdOpen) return;
       const targetIndex = direction === 'next' ? activeIndex + 1 : activeIndex - 1;
       if (targetIndex < 0 || targetIndex >= items.length) {
-        setTrackTransition(true);
-        setDragX(0);
+        applyTrackX(0, true);
         return;
       }
 
@@ -182,30 +188,22 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
       isAnimatingRef.current = true;
       dismissSwipeHint();
       setIsDragging(false);
-      setTrackTransition(true);
-      setDragX(targetOffset);
+      applyTrackX(targetOffset, true);
 
       if (swipeTimerRef.current) window.clearTimeout(swipeTimerRef.current);
       swipeTimerRef.current = window.setTimeout(() => {
-        setTrackTransition(false);
-        setDragX(0);
-        setViewerAdTick((t) => t + 1);
+        applyTrackX(0, false);
         setMenuOpen(false);
         setVideoElapsed(0);
         setIsPlaying(true);
         resetZoom();
         onNavigate(targetIndex);
         isAnimatingRef.current = false;
-
-        // Trigger full-page ad after every 5 scrolls/swipes
-        swipesSinceAdRef.current += 1;
-        if (swipesSinceAdRef.current >= SWIPES_PER_FULL_AD) {
-          swipesSinceAdRef.current = 0;
-          onTriggerFullPageAd();
-        }
+        // Count every forward OR backward swipe toward the 5-swipe full-page ad
+        onSwipeStep();
       }, SWIPE_ANIM_MS);
     },
-    [activeIndex, items.length, isFullPageAdOpen, dismissSwipeHint, resetZoom, onNavigate, onTriggerFullPageAd]
+    [activeIndex, items.length, isFullPageAdOpen, dismissSwipeHint, applyTrackX, resetZoom, onNavigate, onSwipeStep]
   );
 
   // Fallback timer for non-real video items
@@ -240,7 +238,7 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
   const canZoom = !isVideo;
   const videoTotal = item.durationSec || 15;
   const videoPct = Math.min(100, (videoElapsed / videoTotal) * 100);
-  const viewerBottomAd = getAdCreative(adSeed + viewerAdTick + 1);
+  const viewerBottomAd = getAdCreative(adSeed + 1);
 
   const clampPan = (x: number, y: number, currentZoom: number) => {
     if (currentZoom <= 1.001) return { x: 0, y: 0 };
@@ -269,7 +267,7 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
   const toggleDoubleTapZoomAt = (clientX?: number, clientY?: number) => {
     if (!canZoom || isFullPageAdOpen) return;
     setIsDragging(false);
-    setDragX(0);
+    applyTrackX(0, false);
     if (zoom > 1.05) {
       resetZoom();
       return;
@@ -294,23 +292,22 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
   };
 
   const computeDampedDrag = (rawDx: number): number => {
-    if (rawDx > 0 && !prevItem) return rawDx * 0.25;
-    if (rawDx < 0 && !nextItem) return rawDx * 0.25;
-    return rawDx;
+    if (rawDx > 0 && !prevItem) return Math.round(rawDx * 0.25);
+    if (rawDx < 0 && !nextItem) return Math.round(rawDx * 0.25);
+    return Math.round(rawDx);
   };
 
   const finishHorizontalGesture = (finalDx: number, elapsedMs: number) => {
     const stageW = stageRef.current?.clientWidth || window.innerWidth;
     const velocity = Math.abs(finalDx) / Math.max(1, elapsedMs);
-    const threshold = Math.min(80, stageW * 0.19);
+    const threshold = Math.min(72, stageW * 0.17);
 
-    if ((finalDx <= -threshold || (finalDx <= -26 && velocity > 0.34)) && nextItem) {
+    if ((finalDx <= -threshold || (finalDx <= -24 && velocity > 0.30)) && nextItem) {
       animateToSlide('next');
-    } else if ((finalDx >= threshold || (finalDx >= 26 && velocity > 0.34)) && prevItem) {
+    } else if ((finalDx >= threshold || (finalDx >= 24 && velocity > 0.30)) && prevItem) {
       animateToSlide('prev');
     } else {
-      setTrackTransition(true);
-      setDragX(0);
+      applyTrackX(0, true);
     }
   };
 
@@ -321,8 +318,7 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
       pinchStartDistRef.current = getTouchDistance(e.touches[0], e.touches[1]);
       pinchStartZoomRef.current = zoom;
       dragStartRef.current = null;
-      setTrackTransition(false);
-      setDragX(0);
+      applyTrackX(0, false);
       return;
     }
 
@@ -341,8 +337,7 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
       }
       lastTapRef.current = { time: now, x: t.clientX, y: t.clientY };
 
-      setTrackTransition(false);
-      setIsDragging(true);
+      applyTrackX(0, false);
       dragStartRef.current = {
         x: t.clientX,
         y: t.clientY,
@@ -371,16 +366,18 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
       const dy = t.clientY - dragStartRef.current.y;
 
       if (zoom > 1.01 && canZoom) {
+        setIsDragging(true);
         setPan(clampPan(dragStartRef.current.panX + dx, dragStartRef.current.panY + dy, zoom));
         return;
       }
 
       if (items.length > 1) {
-        if (dragStartRef.current.axis === 'none' && (Math.abs(dx) > 6 || Math.abs(dy) > 6)) {
+        if (dragStartRef.current.axis === 'none' && (Math.abs(dx) > 5 || Math.abs(dy) > 5)) {
           dragStartRef.current.axis = Math.abs(dx) >= Math.abs(dy) ? 'x' : 'y';
         }
         if (dragStartRef.current.axis === 'x') {
-          setDragX(computeDampedDrag(dx));
+          // Pure GPU DOM transform — ZERO React re-renders per frame for 60-120fps silky swipe!
+          applyTrackX(computeDampedDrag(dx), false);
         }
       }
     }
@@ -388,21 +385,20 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
 
   const handleTouchEnd = () => {
     pinchStartDistRef.current = null;
-    setIsDragging(false);
+    if (isDragging) setIsDragging(false);
 
     if (zoom <= 1.01 && dragStartRef.current && dragStartRef.current.axis === 'x') {
       const elapsed = Date.now() - dragStartRef.current.time;
-      finishHorizontalGesture(dragX, elapsed);
-    } else if (dragX !== 0) {
-      setTrackTransition(true);
-      setDragX(0);
+      finishHorizontalGesture(dragXRef.current, elapsed);
+    } else if (dragXRef.current !== 0) {
+      applyTrackX(0, true);
     }
     dragStartRef.current = null;
   };
 
   const handleMouseDown = (e: React.MouseEvent) => {
     if (isFullPageAdOpen || isAnimatingRef.current || e.button !== 0) return;
-    setTrackTransition(false);
+    applyTrackX(0, false);
     setIsDragging(true);
     dragStartRef.current = {
       x: e.clientX,
@@ -426,7 +422,7 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
         dragStartRef.current.axis = Math.abs(dx) >= Math.abs(dy) ? 'x' : 'y';
       }
       if (dragStartRef.current.axis === 'x') {
-        setDragX(computeDampedDrag(dx));
+        applyTrackX(computeDampedDrag(dx), false);
       }
     }
   };
@@ -436,10 +432,9 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
     setIsDragging(false);
     if (zoom <= 1.01 && dragStartRef.current && dragStartRef.current.axis === 'x') {
       const elapsed = Date.now() - dragStartRef.current.time;
-      finishHorizontalGesture(dragX, elapsed);
-    } else if (dragX !== 0) {
-      setTrackTransition(true);
-      setDragX(0);
+      finishHorizontalGesture(dragXRef.current, elapsed);
+    } else if (dragXRef.current !== 0) {
+      applyTrackX(0, true);
     }
     dragStartRef.current = null;
   };
@@ -664,21 +659,16 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
           onMouseLeave={handleMouseUpOrLeave}
           onWheel={handleWheelZoom}
         >
-          {/* Sliding 3-panel carousel track */}
+          {/* Sliding 3-panel carousel track — direct GPU ref transform (zero re-renders on swipe!) */}
           <div
+            ref={trackRef}
             className={`relative h-full w-full will-change-transform ${
-              showSwipeHint && !isDragging && !trackTransition && zoom === 1
+              showSwipeHint && !isDragging && zoom === 1
                 ? 'animate-swipe-nudge'
                 : ''
             }`}
             style={{
-              transform:
-                zoom > 1.01
-                  ? 'translate3d(0, 0, 0)'
-                  : `translate3d(${dragX}px, 0, 0)`,
-              transition: trackTransition
-                ? `transform ${SWIPE_ANIM_MS}ms cubic-bezier(0.22, 1, 0.36, 1)`
-                : 'none',
+              transform: 'translate3d(0, 0, 0)',
             }}
           >
             {prevItem && (

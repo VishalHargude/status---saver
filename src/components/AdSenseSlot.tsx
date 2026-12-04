@@ -201,10 +201,10 @@ export const AdSenseSlot: React.FC<AdSenseSlotProps> = ({
             style={insStyle}
             data-ad-client={ADSENSE_CLIENT}
             data-ad-slot={slotId}
-            {...(!isFixedSize
+            {...(!fixedWidthPx
               ? {
                   'data-ad-format': format,
-                  'data-full-width-responsive': 'true',
+                  'data-full-width-responsive': isFixedSize ? 'false' : 'true',
                 }
               : {})}
           />
