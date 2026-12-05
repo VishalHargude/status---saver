@@ -379,6 +379,11 @@ class MainActivity : AppCompatActivity() {
                 if (scheme == "https" && (uri.host == appHost || uri.host == fallbackHost)) {
                     return false
                 }
+                // Allow mailto: links from Contact Us / About Us to open Gmail / Email app reliably
+                if (scheme == "mailto") {
+                    openEmailIntentFromUri(uri)
+                    return true
+                }
                 // Strictly allow only safe http/https external links (block javascript:, file:, content:, intent:)
                 if (scheme != "https" && scheme != "http") {
                     return true
@@ -585,9 +590,9 @@ class MainActivity : AppCompatActivity() {
                     if (!isFinishing && !isDestroyed) {
                         loadNativeBottomBanner()
                         loadInterstitialAd()
-                        // Stagger inline 2-line banner loads cleanly after bottom banner so AdMob never throttles simultaneous requests
+                        // Stagger inline 2-line banner loads right after bottom banner starts
                         if (::rootLayout.isInitialized) {
-                            rootLayout.postDelayed({ loadAllInlineAds() }, 1_800L)
+                            rootLayout.postDelayed({ loadAllInlineAds() }, 700L)
                         }
                     }
                 }
@@ -611,11 +616,14 @@ class MainActivity : AppCompatActivity() {
                 setColor(Color.WHITE)
                 setStroke(strokePx, borderColor)
             }
-            // IMPORTANT: Do NOT set clipToOutline = true on a parent of AdView (causes blank Chromium surface on Android 12-15!)
+            // IMPORTANT: Keep wrapper ALWAYS View.VISIBLE (parked off-screen via translationY = -10000f when unused)
+            // and NEVER set clipToOutline = true or View.INVISIBLE — prevents Android 12-15 AdView surface blanking!
             val wrapper = FrameLayout(this).apply {
                 background = cardBg
-                clipChildren = true
-                visibility = View.INVISIBLE
+                clipChildren = false
+                clipToPadding = false
+                visibility = View.VISIBLE
+                translationY = -10_000f
                 layoutParams = FrameLayout.LayoutParams(
                     FrameLayout.LayoutParams.MATCH_PARENT,
                     bannerHeightPx,
@@ -632,21 +640,23 @@ class MainActivity : AppCompatActivity() {
 
     private fun loadAllInlineAds() {
         if (isFinishing || isDestroyed || !isMobileAdsInitialized) return
-        if (!inlineAdLoaded[0] && !inlineAdLoading[0]) {
-            loadInlineAdSlot(0, useStandardBanner = false)
-        }
-        if (INLINE_AD_POOL_SIZE > 1 && !inlineAdLoaded[1] && !inlineAdLoading[1]) {
-            if (::rootLayout.isInitialized) {
-                rootLayout.postDelayed({
-                    if (!inlineAdLoaded[1] && !inlineAdLoading[1]) {
-                        loadInlineAdSlot(1, useStandardBanner = true)
-                    }
-                }, 2_800L)
+        for (i in 0 until INLINE_AD_POOL_SIZE) {
+            if (!inlineAdLoaded[i] && !inlineAdLoading[i]) {
+                val delayMs = i * 950L
+                if (delayMs == 0L) {
+                    loadInlineAdSlot(i, useFallbackUnit = false)
+                } else if (::rootLayout.isInitialized) {
+                    rootLayout.postDelayed({
+                        if (!inlineAdLoaded[i] && !inlineAdLoading[i]) {
+                            loadInlineAdSlot(i, useFallbackUnit = false)
+                        }
+                    }, delayMs)
+                }
             }
         }
     }
 
-    private fun loadInlineAdSlot(poolIdx: Int, useStandardBanner: Boolean) {
+    private fun loadInlineAdSlot(poolIdx: Int, useFallbackUnit: Boolean) {
         if (poolIdx !in 0 until INLINE_AD_POOL_SIZE) return
         if (isFinishing || isDestroyed || !isMobileAdsInitialized || inlineAdLoading[poolIdx] || inlineAdLoaded[poolIdx]) return
         val wrapper = inlineAdWrappers[poolIdx] ?: return
@@ -660,23 +670,25 @@ class MainActivity : AppCompatActivity() {
             }
             try {
                 val density = resources.displayMetrics.density
-                val availWidthPx =
-                    if (contentContainer.width > 0) contentContainer.width
-                    else resources.displayMetrics.widthPixels
-                // Cap Anchored Adaptive width at 384dp so height is ALWAYS <= 60dp and matches the proven bottom banner format!
-                val rawWidthDp = ((availWidthPx - (14 * density).toInt()) / density).toInt()
-                val adWidthDp = minOf(384, maxOf(320, rawWidthDp))
-                val chosenSize = if (useStandardBanner) {
-                    AdSize.BANNER
-                } else {
-                    AdSize.getCurrentOrientationAnchoredAdaptiveBannerAdSize(this, adWidthDp)
+                // Always use AdSize.BANNER (320x50 dp) for 2-line inline strips:
+                // 1) ALWAYS fits inside 348x60 dp strip on every Android phone (never rejected for "Not enough space")
+                // 2) Highest Google AdMob global fill rate
+                val chosenSize = AdSize.BANNER
+                val requiredH = maxOf(bannerHeightPx, chosenSize.getHeightInPixels(this) + (4 * density).toInt())
+                val lp = wrapper.layoutParams as? FrameLayout.LayoutParams
+                if (lp != null && lp.height < requiredH) {
+                    lp.height = requiredH
+                    wrapper.layoutParams = lp
                 }
+
+                // Try dedicated Inline 2-Line Banner ID first; fall back seamlessly to proven live Banner ID if NO_FILL
+                val unitId = if (useFallbackUnit) ADMOB_BOTTOM_BANNER_ID else ADMOB_INLINE_BANNER_ID
 
                 inlineAdViews[poolIdx]?.destroy()
                 inlineAdViews[poolIdx] = null
 
                 val banner = AdView(this).apply {
-                    adUnitId = ADMOB_INLINE_BANNER_ID
+                    adUnitId = unitId
                     setAdSize(chosenSize)
                     adListener = object : AdListener() {
                         override fun onAdLoaded() {
@@ -686,14 +698,6 @@ class MainActivity : AppCompatActivity() {
                             notifyWebInlineState(true)
                             requestWebInlineSlotSync()
                             updateInlineAdPositions()
-                            // Kick off pool slot 1 smoothly once slot 0 succeeds
-                            if (poolIdx == 0 && INLINE_AD_POOL_SIZE > 1 && !inlineAdLoaded[1] && !inlineAdLoading[1]) {
-                                rootLayout.postDelayed({
-                                    if (!inlineAdLoaded[1] && !inlineAdLoading[1]) {
-                                        loadInlineAdSlot(1, useStandardBanner = true)
-                                    }
-                                }, 1_200L)
-                            }
                         }
 
                         override fun onAdFailedToLoad(adError: LoadAdError) {
@@ -701,12 +705,17 @@ class MainActivity : AppCompatActivity() {
                             if (!inlineAdLoaded[poolIdx]) {
                                 inlineAdRetryCounts[poolIdx] += 1
                                 val retries = inlineAdRetryCounts[poolIdx]
-                                val nextStandard = !useStandardBanner
-                                val retryDelayMs = if (retries <= 3) 6_000L else 15_000L
+                                // Immediately alternate to proven live Banner ID on first failure so 2-line ads show right away!
+                                val nextUseFallback = !useFallbackUnit
+                                val retryDelayMs = when {
+                                    retries == 1 -> 2_000L
+                                    retries <= 4 -> 5_000L
+                                    else -> 14_000L
+                                }
                                 if (::rootLayout.isInitialized) {
                                     rootLayout.postDelayed({
                                         if (!inlineAdLoaded[poolIdx] && !inlineAdLoading[poolIdx]) {
-                                            loadInlineAdSlot(poolIdx, useStandardBanner = nextStandard)
+                                            loadInlineAdSlot(poolIdx, useFallbackUnit = nextUseFallback)
                                         }
                                     }, retryDelayMs)
                                 }
@@ -814,8 +823,8 @@ class MainActivity : AppCompatActivity() {
         if (isInlineAdsSuppressed || slots.isEmpty() || !anyLoaded) {
             for (i in 0 until INLINE_AD_POOL_SIZE) {
                 val w = inlineAdWrappers[i]
-                if (w != null && w.visibility != View.INVISIBLE) {
-                    w.visibility = View.INVISIBLE
+                if (w != null && w.translationY > -9_000f) {
+                    w.translationY = -10_000f
                 }
             }
             return
@@ -845,29 +854,35 @@ class MainActivity : AppCompatActivity() {
             val screenBottom = screenTop + slot.heightPx
             if (screenBottom <= visibleTop - 16f || screenTop >= visibleBottom + 16f) continue
 
-            var poolIdx = slotIdx % INLINE_AD_POOL_SIZE
-            if (!inlineAdLoaded[poolIdx] || inlineUsedPool[poolIdx]) {
-                val alt = (poolIdx + 1) % INLINE_AD_POOL_SIZE
-                if (inlineAdLoaded[alt] && !inlineUsedPool[alt]) {
-                    poolIdx = alt
-                } else {
-                    continue
+            var chosenPool = -1
+            val startIdx = slotIdx % INLINE_AD_POOL_SIZE
+            for (offset in 0 until INLINE_AD_POOL_SIZE) {
+                val candidate = (startIdx + offset) % INLINE_AD_POOL_SIZE
+                if (inlineAdLoaded[candidate] && !inlineUsedPool[candidate]) {
+                    chosenPool = candidate
+                    break
                 }
             }
-            val wrapper = inlineAdWrappers[poolIdx] ?: continue
-            inlineUsedPool[poolIdx] = true
+            if (chosenPool < 0) continue
 
+            val wrapper = inlineAdWrappers[chosenPool] ?: continue
+            inlineUsedPool[chosenPool] = true
+
+            val wasParked = wrapper.translationY < -9_000f
             wrapper.translationY = screenTop - visibleTop
             if (wrapper.visibility != View.VISIBLE) {
                 wrapper.visibility = View.VISIBLE
+            }
+            if (wasParked) {
+                inlineAdViews[chosenPool]?.resume()
             }
         }
 
         for (i in 0 until INLINE_AD_POOL_SIZE) {
             if (!inlineUsedPool[i]) {
                 val w = inlineAdWrappers[i]
-                if (w != null && w.visibility != View.INVISIBLE) {
-                    w.visibility = View.INVISIBLE
+                if (w != null && w.translationY > -9_000f) {
+                    w.translationY = -10_000f
                 }
             }
         }
@@ -2054,6 +2069,130 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /**
+     * Shares the actual installed Android Status-Saver.apk file directly via WhatsApp / Telegram / Share Sheet
+     * so friends install the real Android app with automatic 1-tap .Statuses folder access!
+     */
+    private fun shareAppApkNatively(title: String, text: String): Boolean {
+        return try {
+            ioExecutor.execute {
+                try {
+                    val srcApk = File(applicationInfo.sourceDir)
+                    if (!srcApk.exists() || !srcApk.canRead()) {
+                        shareAppLinkNatively(title, text)
+                        return@execute
+                    }
+                    val shareDir = File(cacheDir, "shared_statuses").apply { mkdirs() }
+                    val outApk = File(shareDir, "Status-Saver.apk")
+                    if (!outApk.exists() || outApk.length() != srcApk.length()) {
+                        FileInputStream(srcApk).use { input ->
+                            FileOutputStream(outApk).use { output ->
+                                input.copyTo(output, bufferSize = 65536)
+                            }
+                        }
+                    }
+                    val contentUri = FileProvider.getUriForFile(
+                        this,
+                        "$packageName.fileprovider",
+                        outApk
+                    )
+                    val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                        type = "application/vnd.android.package-archive"
+                        putExtra(Intent.EXTRA_STREAM, contentUri)
+                        putExtra(Intent.EXTRA_SUBJECT, title)
+                        putExtra(Intent.EXTRA_TEXT, text)
+                        clipData = ClipData.newUri(contentResolver, "Status Saver App", contentUri)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    val chooser = Intent.createChooser(sendIntent, "Share $title App (APK)").apply {
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    runOnUiThread {
+                        try {
+                            startActivity(chooser)
+                        } catch (_: Exception) {
+                            shareAppLinkNatively(title, text)
+                        }
+                    }
+                } catch (_: Exception) {
+                    shareAppLinkNatively(title, text)
+                }
+            }
+            true
+        } catch (_: Exception) {
+            shareAppLinkNatively(title, text)
+        }
+    }
+
+    private fun openEmailIntentFromUri(uri: Uri) {
+        val raw = uri.toString()
+        val withoutScheme = raw.removePrefix("mailto:")
+        val qIdx = withoutScheme.indexOf('?')
+        val toEmail = if (qIdx >= 0) withoutScheme.substring(0, qIdx) else withoutScheme
+        var subject = ""
+        var body = ""
+        if (qIdx >= 0 && qIdx + 1 < withoutScheme.length) {
+            val queryStr = withoutScheme.substring(qIdx + 1)
+            for (part in queryStr.split("&")) {
+                val eqIdx = part.indexOf('=')
+                if (eqIdx > 0) {
+                    val key = Uri.decode(part.substring(0, eqIdx)).lowercase()
+                    val value = Uri.decode(part.substring(eqIdx + 1))
+                    if (key == "subject") subject = value
+                    else if (key == "body") body = value
+                }
+            }
+        }
+        openEmailComposerNatively(toEmail, subject, body)
+    }
+
+    private fun openEmailComposerNatively(toEmail: String, subject: String, body: String): Boolean {
+        val cleanTo = toEmail.trim()
+        runOnUiThread {
+            try {
+                // 1. Standard mailto: SENDTO intent (opens Gmail / Outlook / default email client directly)
+                val mailtoUri = Uri.parse(
+                    "mailto:${Uri.encode(cleanTo)}?subject=${Uri.encode(subject)}&body=${Uri.encode(body)}"
+                )
+                val sendToIntent = Intent(Intent.ACTION_SENDTO, mailtoUri).apply {
+                    if (cleanTo.isNotEmpty()) putExtra(Intent.EXTRA_EMAIL, arrayOf(cleanTo))
+                    if (subject.isNotBlank()) putExtra(Intent.EXTRA_SUBJECT, subject)
+                    if (body.isNotBlank()) putExtra(Intent.EXTRA_TEXT, body)
+                }
+                if (sendToIntent.resolveActivity(packageManager) != null) {
+                    startActivity(Intent.createChooser(sendToIntent, "Send Email"))
+                    return@runOnUiThread
+                }
+            } catch (_: Exception) {
+            }
+
+            try {
+                // 2. Direct Gmail package fallback
+                val gmailIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = "message/rfc822"
+                    setPackage("com.google.android.gm")
+                    if (cleanTo.isNotEmpty()) putExtra(Intent.EXTRA_EMAIL, arrayOf(cleanTo))
+                    if (subject.isNotBlank()) putExtra(Intent.EXTRA_SUBJECT, subject)
+                    if (body.isNotBlank()) putExtra(Intent.EXTRA_TEXT, body)
+                }
+                if (gmailIntent.resolveActivity(packageManager) != null) {
+                    startActivity(gmailIntent)
+                    return@runOnUiThread
+                }
+            } catch (_: Exception) {
+            }
+
+            try {
+                // 3. Browser Gmail Web Compose fallback — GUARANTEED to work even without any mail app!
+                val webGmailUrl =
+                    "https://mail.google.com/mail/?view=cm&fs=1&to=${Uri.encode(cleanTo)}&su=${Uri.encode(subject)}&body=${Uri.encode(body)}"
+                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(webGmailUrl)))
+            } catch (_: Exception) {
+            }
+        }
+        return true
+    }
+
     private fun guessMimeFromUri(uri: Uri): String = guessMimeFromName(uri.toString())
 
     private fun guessMimeFromName(name: String): String {
@@ -2138,6 +2277,18 @@ class MainActivity : AppCompatActivity() {
         }
 
         @JavascriptInterface
+        fun shareAppApk(title: String, text: String): Boolean {
+            if (!isTrustedOriginLoaded) return false
+            return shareAppApkNatively(title.take(80), text.take(400))
+        }
+
+        @JavascriptInterface
+        fun openEmailComposer(toEmail: String, subject: String, body: String): Boolean {
+            if (!isTrustedOriginLoaded) return false
+            return openEmailComposerNatively(toEmail.take(120), subject.take(200), body.take(2000))
+        }
+
+        @JavascriptInterface
         fun hasNativeBannerAd(): Boolean = isNativeBannerLoaded
 
         @JavascriptInterface
@@ -2170,10 +2321,10 @@ class MainActivity : AppCompatActivity() {
         private const val ADMOB_BOTTOM_BANNER_ID = "ca-app-pub-9124179274908260/9392729034"
         private const val ADMOB_INLINE_BANNER_ID = "ca-app-pub-9124179274908260/1290161125"
         private const val ADMOB_INTERSTITIAL_ID = "ca-app-pub-9124179274908260/1690653780"
-        private const val INLINE_AD_POOL_SIZE = 2
+        private const val INLINE_AD_POOL_SIZE = 3
         private const val KEY_TREE_URI = "wa_tree_uri"
         private const val KEY_LAST_STATUSES_JSON = "wa_last_statuses_json"
         private const val KEY_CACHE_VERSION = "web_cache_ver"
-        private const val CACHE_VERSION = 32
+        private const val CACHE_VERSION = 33
     }
 }

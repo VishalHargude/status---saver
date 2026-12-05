@@ -33,6 +33,8 @@ declare global {
         whatsappOnly: boolean
       ) => boolean;
       shareAppLink?: (title: string, text: string) => boolean;
+      shareAppApk?: (title: string, text: string) => boolean;
+      openEmailComposer?: (toEmail: string, subject: string, body: string) => boolean;
       hasNativeBannerAd?: () => boolean;
       showInterstitialAd?: () => boolean;
       isInterstitialShowing?: () => boolean;

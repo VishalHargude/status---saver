@@ -15,6 +15,7 @@ import {
   Send,
   Share2,
   ShieldCheck,
+  Smartphone,
   Sticker,
   WifiOff,
   X,
@@ -187,6 +188,10 @@ export default function App() {
   const stickyHeaderRef = useRef<HTMLDivElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const folderInputRef = useRef<HTMLInputElement | null>(null);
+  const isNativeApk = Boolean(
+    typeof window !== 'undefined' && window.AndroidStatusBridge?.requestFolderPermission
+  );
   const lastLiveSignatureRef = useRef<string>(
     viewedStatuses.map((i) => `${i.id}:${i.createdAt}:${i.size}`).join('|')
   );
@@ -1174,6 +1179,7 @@ export default function App() {
     scheduleMeasure();
     const settleTimer1 = window.setTimeout(scheduleMeasure, 280);
     const settleTimer2 = window.setTimeout(scheduleMeasure, 950);
+    const settleTimer3 = window.setTimeout(scheduleMeasure, 1850);
     window.addEventListener('resize', scheduleMeasure);
 
     let ro: ResizeObserver | null = null;
@@ -1187,6 +1193,7 @@ export default function App() {
       if (pendingRaf) window.cancelAnimationFrame(pendingRaf);
       window.clearTimeout(settleTimer1);
       window.clearTimeout(settleTimer2);
+      window.clearTimeout(settleTimer3);
       window.removeEventListener('resize', scheduleMeasure);
       ro?.disconnect();
     };
@@ -1284,14 +1291,21 @@ export default function App() {
   const handleShareApp = useCallback(async () => {
     setMenuOpen(false);
 
-    // 1. Native Android APK Share Sheet (shows WhatsApp, Telegram, Gmail, Bluetooth, etc.)
+    // 1. Inside Android APK: open our sleek Share App dialog so user can directly send the REAL installable APK
+    // (friends install the native Android app with 1-tap automatic .Statuses access!) OR share the website link
     const bridge = typeof window !== 'undefined' ? window.AndroidStatusBridge : undefined;
+    if (bridge && typeof bridge.shareAppApk === 'function') {
+      setShowShareAppModal(true);
+      return;
+    }
+
+    // 2. Older APK fallback (link share sheet)
     if (bridge && typeof bridge.shareAppLink === 'function') {
       const launched = bridge.shareAppLink('Status Saver', appShareMessage);
       if (launched) return;
     }
 
-    // 2. Mobile Browser Web Share Sheet
+    // 3. Mobile Browser Web Share Sheet
     if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
       try {
         await navigator.share({
@@ -1305,7 +1319,7 @@ export default function App() {
       }
     }
 
-    // 3. Always show rich Share App Options dialog (WhatsApp, Telegram, Facebook, Email, Copy Link)
+    // 4. Always show rich Share App Options dialog (WhatsApp, Telegram, Facebook, Email, Copy Link)
     setShowShareAppModal(true);
   }, [appShareMessage]);
 
@@ -1370,12 +1384,21 @@ export default function App() {
       onTouchEnd={handleTouchEnd}
       onTouchCancel={handleTouchEnd}
     >
-      {/* Hidden multi-file picker for loading WhatsApp status media on mobile */}
+      {/* Hidden multi-file picker for loading WhatsApp status media on mobile web */}
       <input
         ref={fileInputRef}
         type="file"
         multiple
         accept="image/*,video/*,.webp"
+        onChange={handleFilesSelected}
+        className="hidden"
+      />
+      {/* Hidden folder picker (webkitdirectory) for selecting the .Statuses folder on web browsers */}
+      <input
+        ref={folderInputRef}
+        type="file"
+        multiple
+        {...({ webkitdirectory: '', directory: '' } as React.InputHTMLAttributes<HTMLInputElement>)}
         onChange={handleFilesSelected}
         className="hidden"
       />
@@ -1676,7 +1699,7 @@ export default function App() {
                           </p>
                         </div>
                       ) : (
-                        <div className="mx-auto mt-8 sm:mt-14 max-w-md rounded-3xl border border-[#F5D4BC] bg-white p-6 text-center shadow-xs">
+                        <div className="mx-auto mt-6 sm:mt-12 max-w-md rounded-3xl border border-[#F5D4BC] bg-white p-5 sm:p-6 text-center shadow-xs">
                           <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-[#FFF3E8] text-[#EA580C]">
                             <FolderOpen className="h-7 w-7" />
                           </div>
@@ -1689,7 +1712,22 @@ export default function App() {
                             {t.permissionCardDesc}
                           </p>
 
-                          <div className="mt-4 flex items-start gap-2.5 rounded-2xl bg-[#FFF7ED] border border-[#F5D4BC] px-3.5 py-3 text-left">
+                          {/* Clear step-by-step path guide for Website visitors so new users immediately know where .Statuses is */}
+                          {!isNativeApk && (
+                            <div className="mt-3.5 rounded-2xl border border-[#F5DFCE] bg-[#FFFBF7] p-3 text-left space-y-1.5">
+                              <div className="text-[11px] font-extrabold uppercase tracking-wide text-[#C2410C]">
+                                WhatsApp .Statuses Folder Path
+                              </div>
+                              <p className="text-[11.5px] font-semibold text-[#3B261A] leading-relaxed break-words">
+                                Internal Storage → Android → media → com.whatsapp → WhatsApp → Media → <span className="text-[#EA580C] font-extrabold">.Statuses</span>
+                              </p>
+                              <p className="text-[11px] text-[#7C6354] leading-snug">
+                                Tip: Enable &ldquo;Show hidden files&rdquo; in file picker menu if <span className="font-bold">.Statuses</span> is hidden.
+                              </p>
+                            </div>
+                          )}
+
+                          <div className="mt-3.5 flex items-start gap-2.5 rounded-2xl bg-[#FFF7ED] border border-[#F5D4BC] px-3.5 py-3 text-left">
                             <Lock className="h-4 w-4 shrink-0 text-[#EA580C] mt-0.5" />
                             <p className="text-[11.5px] leading-relaxed text-[#5C4A3F] font-medium">
                               <strong className="text-[#1C1410]">{t.privacyTitle}</strong> {t.privacyCardDesc}
@@ -1699,11 +1737,26 @@ export default function App() {
                           <button
                             type="button"
                             onClick={handleRequestFolderPermission}
-                            className="mt-5 inline-flex w-full items-center justify-center gap-2 min-h-[46px] rounded-xl bg-gradient-to-r from-[#EA580C] to-[#F97316] px-5 text-sm font-bold text-white shadow-sm hover:brightness-105 active:scale-[0.99] transition-all cursor-pointer"
+                            className="mt-4 inline-flex w-full items-center justify-center gap-2 min-h-[46px] rounded-xl bg-gradient-to-r from-[#EA580C] to-[#F97316] px-5 text-sm font-bold text-white shadow-sm hover:brightness-105 active:scale-[0.99] transition-all cursor-pointer"
                           >
                             <ShieldCheck className="h-4 w-4 shrink-0" />
                             <span>{t.useThisFolderBtn}</span>
                           </button>
+
+                          {!isNativeApk && !supportsAutoFolderAccess() && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                isPickingWebFolderRef.current = true;
+                                hiddenAtRef.current = 0;
+                                folderInputRef.current?.click();
+                              }}
+                              className="mt-2.5 inline-flex w-full items-center justify-center gap-2 min-h-[42px] rounded-xl border border-[#F5D4BC] bg-[#FFF8F3] px-4 text-xs font-bold text-[#C2410C] hover:bg-[#FFEDD5] active:scale-[0.99] transition-all cursor-pointer"
+                            >
+                              <FolderOpen className="h-4 w-4 shrink-0" />
+                              <span>Choose Entire .Statuses Folder</span>
+                            </button>
+                          )}
                         </div>
                       )
                     ) : (
@@ -1951,6 +2004,22 @@ export default function App() {
             </div>
 
             <div className="p-4 grid grid-cols-2 gap-2.5">
+              {/* Inside Android APK: 1-Tap Direct APK File Share so friends install the real Android App directly! */}
+              {typeof window !== 'undefined' && typeof window.AndroidStatusBridge?.shareAppApk === 'function' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    playActionConfirmSound();
+                    setShowShareAppModal(false);
+                    window.AndroidStatusBridge?.shareAppApk?.('Status Saver', appShareMessage);
+                  }}
+                  className="col-span-2 flex items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-[#EA580C] to-[#F97316] px-4 py-3.5 text-sm font-extrabold text-white shadow-sm hover:brightness-105 active:scale-[0.98] transition-all cursor-pointer"
+                >
+                  <Smartphone className="h-5 w-5 shrink-0" />
+                  <span>Share Android App (APK)</span>
+                </button>
+              )}
+
               <a
                 href={`https://wa.me/?text=${encodeURIComponent(appShareMessage)}`}
                 target="_blank"
@@ -1984,14 +2053,22 @@ export default function App() {
                 <span>Facebook</span>
               </a>
 
-              <a
-                href={`mailto:?subject=${encodeURIComponent('Status Saver App')}&body=${encodeURIComponent(appShareMessage)}`}
-                onClick={() => setShowShareAppModal(false)}
-                className="flex items-center gap-2.5 rounded-2xl border border-[#F5D4BC] bg-[#FFF7ED] px-3.5 py-3 text-sm font-bold text-[#C2410C] hover:bg-[#FFEDD5] transition-colors"
+              <button
+                type="button"
+                onClick={() => {
+                  setShowShareAppModal(false);
+                  const bridge = typeof window !== 'undefined' ? window.AndroidStatusBridge : undefined;
+                  if (bridge && typeof bridge.openEmailComposer === 'function') {
+                    bridge.openEmailComposer('', 'Status Saver App', appShareMessage);
+                  } else {
+                    window.location.href = `mailto:?subject=${encodeURIComponent('Status Saver App')}&body=${encodeURIComponent(appShareMessage)}`;
+                  }
+                }}
+                className="flex items-center gap-2.5 rounded-2xl border border-[#F5D4BC] bg-[#FFF7ED] px-3.5 py-3 text-sm font-bold text-[#C2410C] hover:bg-[#FFEDD5] transition-colors cursor-pointer"
               >
                 <Mail className="h-5 w-5 shrink-0" />
                 <span>Email</span>
-              </a>
+              </button>
 
               <button
                 type="button"
@@ -2004,7 +2081,7 @@ export default function App() {
                   }
                   setShowShareAppModal(false);
                 }}
-                className="col-span-2 flex items-center justify-center gap-2 rounded-2xl bg-[#EA580C] px-4 py-3 text-sm font-bold text-white hover:bg-[#C2410C] transition-colors cursor-pointer"
+                className="col-span-2 flex items-center justify-center gap-2 rounded-2xl border border-[#F5D4BC] bg-[#FFF8F3] px-4 py-3 text-sm font-bold text-[#C2410C] hover:bg-[#FFEDD5] transition-colors cursor-pointer"
               >
                 <Copy className="h-4 w-4" />
                 <span>{t.copyAppLink}</span>

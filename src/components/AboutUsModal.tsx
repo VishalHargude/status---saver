@@ -38,6 +38,16 @@ export const AboutUsModal: React.FC<AboutUsModalProps> = ({
     }
   };
 
+  const openSupportEmail = () => {
+    const subject = 'Status Saver — Branding / Support Inquiry (Bharat Tools)';
+    const bridge = typeof window !== 'undefined' ? window.AndroidStatusBridge : undefined;
+    if (bridge && typeof bridge.openEmailComposer === 'function') {
+      const ok = bridge.openEmailComposer(SUPPORT_EMAIL, subject, '');
+      if (ok) return;
+    }
+    window.location.href = `mailto:${SUPPORT_EMAIL}?subject=${encodeURIComponent(subject)}`;
+  };
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4"
@@ -103,12 +113,13 @@ export const AboutUsModal: React.FC<AboutUsModalProps> = ({
               {t.contactDescription}
             </p>
             <div className="flex items-center justify-between gap-2 rounded-xl bg-white border border-[#F5DFCE] px-3 py-2">
-              <a
-                href={`mailto:${SUPPORT_EMAIL}?subject=${encodeURIComponent('Status Saver — Branding / Support Inquiry')}`}
-                className="text-xs sm:text-[13px] font-bold text-[#EA580C] hover:underline truncate"
+              <button
+                type="button"
+                onClick={openSupportEmail}
+                className="text-left text-xs sm:text-[13px] font-bold text-[#EA580C] hover:underline truncate cursor-pointer"
               >
                 {SUPPORT_EMAIL}
-              </a>
+              </button>
               <button
                 type="button"
                 onClick={handleCopyEmail}
@@ -130,14 +141,15 @@ export const AboutUsModal: React.FC<AboutUsModalProps> = ({
               <span>{t.menuShareApp}</span>
             </button>
 
-            <a
-              href={`mailto:${SUPPORT_EMAIL}?subject=${encodeURIComponent('Status Saver — Branding / Support Inquiry')}`}
-              className="flex flex-1 items-center justify-center gap-1.5 min-h-[42px] rounded-xl border border-[#F5D4BC] bg-[#FFF8F3] text-[#C2410C] text-xs sm:text-sm font-bold hover:bg-[#FFEDD5] transition-colors whitespace-nowrap"
+            <button
+              type="button"
+              onClick={openSupportEmail}
+              className="flex flex-1 items-center justify-center gap-1.5 min-h-[42px] rounded-xl border border-[#F5D4BC] bg-[#FFF8F3] text-[#C2410C] text-xs sm:text-sm font-bold hover:bg-[#FFEDD5] transition-colors whitespace-nowrap cursor-pointer"
             >
               <Mail className="h-3.5 w-3.5" />
               <span>{t.contactEmailBtn}</span>
               <ExternalLink className="h-3 w-3" />
-            </a>
+            </button>
           </div>
         </div>
       </div>

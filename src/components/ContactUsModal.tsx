@@ -7,11 +7,13 @@ import {
   Headphones,
   Mail,
   Megaphone,
+  Send,
   ShieldAlert,
   X,
 } from 'lucide-react';
 import { useLanguage } from '../i18n/LanguageContext';
 import { getContactCopy } from '../i18n/contactTopics';
+import { playActionConfirmSound } from '../lib/uiSounds';
 
 interface ContactUsModalProps {
   onClose: () => void;
@@ -27,8 +29,40 @@ export const ContactUsModal: React.FC<ContactUsModalProps> = ({
   const { langCode, t } = useLanguage();
   const copy = getContactCopy(langCode);
   const [copied, setCopied] = useState(false);
+  const [selectedTopicIdx, setSelectedTopicIdx] = useState<number>(0);
+  const [messageText, setMessageText] = useState<string>('');
+
+  const topics = [
+    {
+      Icon: Megaphone,
+      title: copy.sponsorshipTitle,
+      desc: copy.sponsorshipDesc,
+      subject: 'Sponsorship & Promotion Inquiry — Status Saver (Bharat Tools)',
+    },
+    {
+      Icon: ShieldAlert,
+      title: copy.brandingTitle,
+      desc: copy.brandingDesc,
+      subject: 'Branding / Copyright Concern — Status Saver (Bharat Tools)',
+    },
+    {
+      Icon: Briefcase,
+      title: copy.businessTitle,
+      desc: copy.businessDesc,
+      subject: 'Business & Partnership Inquiry — Status Saver (Bharat Tools)',
+    },
+    {
+      Icon: Headphones,
+      title: copy.supportTitle,
+      desc: copy.supportDesc,
+      subject: 'App Support & Feedback — Status Saver (Bharat Tools)',
+    },
+  ];
+
+  const activeTopic = topics[selectedTopicIdx] || topics[0];
 
   const handleCopyEmail = async () => {
+    playActionConfirmSound();
     try {
       await navigator.clipboard.writeText(CONTACT_EMAIL);
       setCopied(true);
@@ -39,36 +73,33 @@ export const ContactUsModal: React.FC<ContactUsModalProps> = ({
     }
   };
 
-  const topics = [
-    {
-      Icon: Megaphone,
-      title: copy.sponsorshipTitle,
-      desc: copy.sponsorshipDesc,
-      subject: 'Sponsorship & Promotion Inquiry — Status Saver',
-    },
-    {
-      Icon: ShieldAlert,
-      title: copy.brandingTitle,
-      desc: copy.brandingDesc,
-      subject: 'Branding / Copyright Concern — Status Saver',
-    },
-    {
-      Icon: Briefcase,
-      title: copy.businessTitle,
-      desc: copy.businessDesc,
-      subject: 'Business & Partnership Inquiry — Status Saver',
-    },
-    {
-      Icon: Headphones,
-      title: copy.supportTitle,
-      desc: copy.supportDesc,
-      subject: 'App Support & Feedback — Status Saver',
-    },
-  ];
+  const launchEmail = (subject: string, body = '') => {
+    playActionConfirmSound();
+    const cleanBody = body.trim();
+    const bridge = typeof window !== 'undefined' ? window.AndroidStatusBridge : undefined;
+
+    // 1. Native Android APK bridge -> opens Gmail / Email app directly (100% reliable on Android 10-15!)
+    if (bridge && typeof bridge.openEmailComposer === 'function') {
+      const ok = bridge.openEmailComposer(CONTACT_EMAIL, subject, cleanBody);
+      if (ok) return;
+    }
+
+    // 2. Web / PWA -> standard mailto: link
+    const mailtoUrl = `mailto:${CONTACT_EMAIL}?subject=${encodeURIComponent(subject)}${
+      cleanBody ? `&body=${encodeURIComponent(cleanBody)}` : ''
+    }`;
+    window.location.href = mailtoUrl;
+  };
+
+  const gmailWebUrl = `https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(
+    CONTACT_EMAIL
+  )}&su=${encodeURIComponent(activeTopic.subject)}${
+    messageText.trim() ? `&body=${encodeURIComponent(messageText.trim())}` : ''
+  }`;
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-3 sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="contact-us-title"
@@ -104,19 +135,20 @@ export const ContactUsModal: React.FC<ContactUsModalProps> = ({
           </div>
         </div>
 
-        <div className="p-4 sm:p-5 space-y-3.5">
-          {/* Direct Email Banner */}
-          <div className="rounded-2xl border border-[#F5D4BC] bg-[#FFF8F3] p-3.5 space-y-2">
+        <div className="p-4 sm:p-5 space-y-3">
+          {/* Direct Email Banner — Tap email to compose OR Copy in 1 tap */}
+          <div className="rounded-2xl border border-[#F5D4BC] bg-[#FFF8F3] p-3 space-y-2">
             <div className="text-[11px] font-bold uppercase tracking-wider text-[#C2410C]">
               {copy.directEmailLabel}
             </div>
             <div className="flex items-center justify-between gap-2 rounded-xl bg-white border border-[#F5DFCE] px-3 py-2">
-              <a
-                href={`mailto:${CONTACT_EMAIL}?subject=${encodeURIComponent('Contact Query — Status Saver (Bharat Tools)')}`}
-                className="text-xs sm:text-[13px] font-extrabold text-[#EA580C] hover:underline truncate"
+              <button
+                type="button"
+                onClick={() => launchEmail(activeTopic.subject, messageText)}
+                className="text-left text-xs sm:text-[13px] font-extrabold text-[#EA580C] hover:underline truncate cursor-pointer"
               >
                 {CONTACT_EMAIL}
-              </a>
+              </button>
               <button
                 type="button"
                 onClick={handleCopyEmail}
@@ -128,43 +160,88 @@ export const ContactUsModal: React.FC<ContactUsModalProps> = ({
             </div>
           </div>
 
-          {/* Clickable Query Categories (Pre-fills Email Subject) */}
-          <div className="space-y-2">
-            {topics.map(({ Icon, title, desc, subject }) => (
-              <a
-                key={subject}
-                href={`mailto:${CONTACT_EMAIL}?subject=${encodeURIComponent(subject)}`}
-                className="flex items-start gap-3 rounded-2xl border border-[#F5E6DA] bg-white p-3 hover:border-[#FDBA74] hover:bg-[#FFFBF7] transition-colors"
-              >
-                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#FFF3E6] text-[#EA580C]">
-                  <Icon className="h-4 w-4" />
-                </span>
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs sm:text-[13px] font-bold text-[#1C1410]">
-                      {title}
-                    </span>
-                    <ExternalLink className="h-3.5 w-3.5 shrink-0 text-[#C2410C]/70" />
+          {/* Selectable Query Categories (Highlight + Pre-fill Subject) */}
+          <div className="space-y-1.5">
+            {topics.map(({ Icon, title, desc, subject }, idx) => {
+              const selected = idx === selectedTopicIdx;
+              return (
+                <button
+                  key={subject}
+                  type="button"
+                  onClick={() => {
+                    playActionConfirmSound();
+                    setSelectedTopicIdx(idx);
+                  }}
+                  className={`flex w-full items-start gap-2.5 rounded-2xl border p-2.5 text-left transition-all cursor-pointer ${
+                    selected
+                      ? 'border-[#EA580C] bg-[#FFF7ED] shadow-2xs'
+                      : 'border-[#F5E6DA] bg-white hover:border-[#FDBA74] hover:bg-[#FFFBF7]'
+                  }`}
+                >
+                  <span
+                    className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-xl ${
+                      selected
+                        ? 'bg-[#EA580C] text-white'
+                        : 'bg-[#FFF3E6] text-[#EA580C]'
+                    }`}
+                  >
+                    <Icon className="h-4 w-4" />
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs sm:text-[13px] font-bold text-[#1C1410] leading-snug">
+                        {title}
+                      </span>
+                      {selected && (
+                        <Check className="h-3.5 w-3.5 shrink-0 text-[#EA580C] stroke-[2.8]" />
+                      )}
+                    </div>
+                    <p className="mt-0.5 text-[11px] leading-snug text-[#6B5446]">
+                      {desc}
+                    </p>
                   </div>
-                  <p className="mt-0.5 text-[11.5px] leading-snug text-[#6B5446]">
-                    {desc}
-                  </p>
-                </div>
-              </a>
-            ))}
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Optional Quick Message Input */}
+          <div>
+            <textarea
+              rows={2}
+              value={messageText}
+              onChange={(e) => setMessageText(e.target.value)}
+              placeholder={`${activeTopic.title}...`}
+              className="w-full rounded-xl border border-[#F3D5BE] bg-[#FFFBF7] px-3 py-2 text-xs text-[#1C1410] placeholder:text-[#9A7B68] focus:border-[#EA580C] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#EA580C]/20 resize-none"
+            />
+          </div>
+
+          {/* Dual Guaranteed Send Actions: Native Email App + Gmail Web Fallback */}
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => launchEmail(activeTopic.subject, messageText)}
+              className="flex flex-1 items-center justify-center gap-2 min-h-[44px] rounded-xl bg-[#EA580C] px-3 text-white text-xs sm:text-sm font-bold hover:bg-[#C2410C] active:scale-[0.98] transition-all shadow-xs cursor-pointer"
+            >
+              <Send className="h-4 w-4 shrink-0" />
+              <span>{t.contactEmailBtn}</span>
+            </button>
+
+            <a
+              href={gmailWebUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={() => playActionConfirmSound()}
+              className="inline-flex items-center justify-center gap-1.5 min-h-[44px] rounded-xl border border-[#F5D4BC] bg-[#FFF8F3] px-3.5 text-[#C2410C] text-xs font-bold hover:bg-[#FFEDD5] active:scale-[0.98] transition-all whitespace-nowrap shrink-0"
+            >
+              <span>Gmail</span>
+              <ExternalLink className="h-3.5 w-3.5" />
+            </a>
           </div>
 
           <p className="text-[11px] text-center text-[#7C6354] leading-relaxed">
             {copy.responseNote}
           </p>
-
-          <a
-            href={`mailto:${CONTACT_EMAIL}?subject=${encodeURIComponent('Contact Query — Status Saver (Bharat Tools)')}`}
-            className="flex w-full items-center justify-center gap-2 min-h-[44px] rounded-xl bg-[#EA580C] text-white text-sm font-bold hover:bg-[#C2410C] transition-colors shadow-xs"
-          >
-            <Mail className="h-4 w-4" />
-            <span>{t.contactEmailBtn}</span>
-          </a>
         </div>
       </div>
     </div>
