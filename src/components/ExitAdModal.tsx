@@ -3,6 +3,7 @@ import { ExternalLink, LogOut, RotateCcw } from 'lucide-react';
 import { AdSenseSlot } from './AdSenseSlot';
 import { ADSENSE_SLOTS } from '../lib/adsense';
 import { getAdCreative } from '../data/adCreatives';
+import { useLanguage } from '../i18n/LanguageContext';
 
 interface ExitAdModalProps {
   adSeed?: number;
@@ -15,6 +16,7 @@ export const ExitAdModal: React.FC<ExitAdModalProps> = ({
   onStay,
   onExit,
 }) => {
+  const { t } = useLanguage();
   const creative = getAdCreative(adSeed + 2);
 
   return (
@@ -71,10 +73,10 @@ export const ExitAdModal: React.FC<ExitAdModalProps> = ({
         {/* Exit Prompt & Actions */}
         <div className="p-5 text-center">
           <h2 id="exit-dialog-title" className="text-lg font-bold text-[#1C1410]">
-            Do you want to exit?
+            {t.exitTitle}
           </h2>
           <p className="mt-1 text-xs font-medium text-[#6B5446]">
-            Are you sure you want to leave Status Saver?
+            {t.exitSubtitle}
           </p>
 
           <div className="mt-5 grid grid-cols-2 gap-3">
@@ -84,7 +86,7 @@ export const ExitAdModal: React.FC<ExitAdModalProps> = ({
               className="inline-flex items-center justify-center gap-1.5 min-h-[44px] rounded-xl bg-[#EA580C] text-white text-sm font-bold hover:bg-[#C2410C] transition-colors cursor-pointer"
             >
               <RotateCcw className="h-4 w-4" />
-              <span>Stay</span>
+              <span>{t.stayBtn}</span>
             </button>
 
             <button
@@ -93,7 +95,7 @@ export const ExitAdModal: React.FC<ExitAdModalProps> = ({
               className="inline-flex items-center justify-center gap-1.5 min-h-[44px] rounded-xl border border-[#E7CFC0] bg-[#FFF8F3] text-[#5C4A3F] text-sm font-bold hover:bg-[#FFEDD5] transition-colors cursor-pointer"
             >
               <LogOut className="h-4 w-4" />
-              <span>Exit</span>
+              <span>{t.exitBtn}</span>
             </button>
           </div>
         </div>

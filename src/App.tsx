@@ -12,7 +12,6 @@ import {
   LogOut,
   Mail,
   MessageCircle,
-  MoreVertical,
   Send,
   Share2,
   ShieldCheck,
@@ -44,6 +43,8 @@ import { LaunchSplash } from './components/LaunchSplash';
 import { StatusCard } from './components/StatusCard';
 import { StatusViewerModal } from './components/StatusViewerModal';
 import { AboutUsModal } from './components/AboutUsModal';
+import { ContactUsModal } from './components/ContactUsModal';
+import { LanguagePicker } from './components/LanguagePicker';
 import { ExitAdModal } from './components/ExitAdModal';
 import { RevisitAdModal } from './components/RevisitAdModal';
 import { PWAInstallButton } from './components/PWAInstallButton';
@@ -51,6 +52,13 @@ import { AdSenseSlot } from './components/AdSenseSlot';
 import { ADSENSE_SLOTS, ensureAdSenseScriptLoaded } from './lib/adsense';
 import { getAdCreative } from './data/adCreatives';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
+import { useLanguage } from './i18n/LanguageContext';
+import { getContactCopy } from './i18n/contactTopics';
+import {
+  playActionConfirmSound,
+  playMenuCloseSound,
+  playMenuOpenSound,
+} from './lib/uiSounds';
 
 const PULL_THRESHOLD = 62;
 const MAX_PULL_DISTANCE = 108;
@@ -63,6 +71,10 @@ const STATUS_VIEWS_PER_FULL_AD = 5;
 const TAB_ORDER: TabKey[] = ['images', 'videos', 'stickers'];
 
 export default function App() {
+  const { langCode, t, format } = useLanguage();
+  const contactCopy = getContactCopy(langCode);
+  const tRef = useRef(t);
+  tRef.current = t;
   const [showSplash, setShowSplash] = useState(true);
   const [activeTab, setActiveTab] = useState<TabKey>(() => {
     if (typeof window === 'undefined') return 'images';
@@ -114,7 +126,9 @@ export default function App() {
   const isPullingRef = useRef(false);
 
   const [menuOpen, setMenuOpen] = useState(false);
+  const [showLanguagePicker, setShowLanguagePicker] = useState(false);
   const [showAbout, setShowAbout] = useState(false);
+  const [showContactUs, setShowContactUs] = useState(false);
   const [showShareAppModal, setShowShareAppModal] = useState(false);
   const [showExitModal, setShowExitModal] = useState(false);
   const [showFullPageAd, setShowFullPageAd] = useState(false);
@@ -192,6 +206,8 @@ export default function App() {
     showFullPageAd ||
     showExitModal ||
     showAbout ||
+    showContactUs ||
+    showLanguagePicker ||
     showShareAppModal ||
     exitedScreen ||
     menuOpen ||
@@ -208,6 +224,8 @@ export default function App() {
         showFullPageAd ||
         showExitModal ||
         showAbout ||
+        showContactUs ||
+        showLanguagePicker ||
         showShareAppModal ||
         exitedScreen
     );
@@ -217,6 +235,8 @@ export default function App() {
     showFullPageAd,
     showExitModal,
     showAbout,
+    showContactUs,
+    showLanguagePicker,
     showShareAppModal,
     exitedScreen,
   ]);
@@ -403,7 +423,7 @@ export default function App() {
       if (custom.detail?.granted) {
         setHasPermission(true);
         setShowPermissionPrompt(false);
-        showToast('WhatsApp folder connected!');
+        showToast(tRef.current.toastFolderConnected);
         return;
       }
       const bridge = typeof window !== 'undefined' ? window.AndroidStatusBridge : undefined;
@@ -411,7 +431,7 @@ export default function App() {
         bridge && typeof bridge.hasFolderPermission === 'function' && bridge.hasFolderPermission()
       );
       if (custom.detail?.reason === 'wrong_folder') {
-        showToast('Please tap "Use this folder" inside the .Statuses folder.');
+        showToast(tRef.current.toastTapUseFolder);
       }
       if (!stillHasPermission) {
         setHasPermission(false);
@@ -613,7 +633,9 @@ export default function App() {
     showFullPageAd,
     viewerIndex,
     menuOpen,
+    showLanguagePicker,
     showAbout,
+    showContactUs,
     showShareAppModal,
     showPermissionPrompt,
     showExitModal,
@@ -623,7 +645,9 @@ export default function App() {
     showFullPageAd,
     viewerIndex,
     menuOpen,
+    showLanguagePicker,
     showAbout,
+    showContactUs,
     showShareAppModal,
     showPermissionPrompt,
     showExitModal,
@@ -643,12 +667,20 @@ export default function App() {
         rotateScreenAds();
         return true;
       }
+      if (s.showLanguagePicker) {
+        setShowLanguagePicker(false);
+        return true;
+      }
       if (s.menuOpen) {
         setMenuOpen(false);
         return true;
       }
       if (s.showShareAppModal) {
         setShowShareAppModal(false);
+        return true;
+      }
+      if (s.showContactUs) {
+        setShowContactUs(false);
         return true;
       }
       if (s.showAbout) {
@@ -715,7 +747,7 @@ export default function App() {
     if (waFolderHandle) {
       const synced = await syncFromHandle(waFolderHandle, true);
       if (synced) {
-        showToast('WhatsApp statuses updated!');
+        showToast(tRef.current.toastStatusesUpdated);
         return;
       }
     }
@@ -735,8 +767,8 @@ export default function App() {
         applyLiveStatuses(scanned);
         showToast(
           scanned.length > 0
-            ? `${scanned.length} WhatsApp statuses loaded!`
-            : 'Folder connected — pull down to refresh after viewing statuses.'
+            ? format(tRef.current.toastStatusesLoaded, { count: scanned.length })
+            : tRef.current.toastFolderConnectedPull
         );
         return;
       }
@@ -764,29 +796,39 @@ export default function App() {
   );
 
   // Lightweight DOM transform helpers — ONLY active during touch drag so idle scrolling uses 0 GPU layers!
-  const applyPagerTransform = useCallback((swipeX: number, dragging: boolean, tabIdx: number) => {
-    const track = pagerTrackRef.current;
-    const vw = Math.max(320, viewportWidthRef.current);
-    if (track) {
-      if (dragging && swipeX !== 0) {
-        track.style.transition = 'none';
-        track.style.transform = `translate3d(${Math.round(swipeX * 0.55)}px, 0, 0)`;
-        track.style.opacity = String(Math.max(0.75, 1 - Math.abs(swipeX) / (vw * 2.4)));
-      } else {
-        track.style.transition =
-          'transform 230ms cubic-bezier(0.22, 1, 0.36, 1), opacity 200ms ease-out';
-        track.style.transform = '';
-        track.style.opacity = '';
+  const applyPagerTransform = useCallback(
+    (swipeX: number, dragging: boolean, tabIdx: number, instantReset = false) => {
+      const track = pagerTrackRef.current;
+      const vw = Math.max(320, viewportWidthRef.current);
+      if (track) {
+        if (dragging && swipeX !== 0) {
+          track.style.transition = 'none';
+          track.style.transform = `translate3d(${(swipeX * 0.78).toFixed(1)}px, 0, 0)`;
+          track.style.opacity = String(Math.max(0.82, 1 - Math.abs(swipeX) / (vw * 2.8)));
+        } else if (instantReset) {
+          // Clear drag transform instantly BEFORE incoming tab animation starts (zero opposing-transform stutter!)
+          track.style.transition = 'none';
+          track.style.transform = '';
+          track.style.opacity = '';
+        } else {
+          track.style.transition =
+            'transform 260ms cubic-bezier(0.16, 1, 0.3, 1), opacity 210ms ease-out';
+          track.style.transform = '';
+          track.style.opacity = '';
+        }
       }
-    }
-    const indicator = tabIndicatorRef.current;
-    if (indicator) {
-      indicator.style.transition = dragging
-        ? 'none'
-        : 'transform 260ms cubic-bezier(0.22, 1, 0.36, 1)';
-      indicator.style.transform = `translate3d(${(tabIdx - swipeX / vw) * 100}%, 0, 0)`;
-    }
-  }, []);
+      const indicator = tabIndicatorRef.current;
+      if (indicator) {
+        const isRtl = typeof document !== 'undefined' && document.documentElement.dir === 'rtl';
+        const dirSign = isRtl ? -1 : 1;
+        indicator.style.transition = dragging
+          ? 'none'
+          : 'transform 280ms cubic-bezier(0.16, 1, 0.3, 1)';
+        indicator.style.transform = `translate3d(${dirSign * (tabIdx - (swipeX * dirSign) / vw) * 100}%, 0, 0)`;
+      }
+    },
+    []
+  );
 
   const applyPullTransform = useCallback((dist: number, pulling: boolean, refreshing: boolean) => {
     const wrap = pullWrapRef.current;
@@ -822,7 +864,9 @@ export default function App() {
     const label = pullLabelRef.current;
     if (label && !refreshing) {
       label.textContent =
-        dist >= PULL_THRESHOLD ? 'Release to refresh' : 'Pull down to refresh';
+        dist >= PULL_THRESHOLD
+          ? tRef.current.releaseToRefresh
+          : tRef.current.pullToRefresh;
     }
   }, []);
 
@@ -845,7 +889,7 @@ export default function App() {
     try {
       const synced = await syncRealtimeStatuses(waFolderHandle, true);
       if (synced || hasPermission) {
-        showToast('WhatsApp statuses refreshed!');
+        showToast(tRef.current.toastStatusesRefreshed);
       } else {
         await handleRequestFolderPermission();
       }
@@ -862,6 +906,8 @@ export default function App() {
       if (
         viewerIndex !== null ||
         showAbout ||
+        showContactUs ||
+        showLanguagePicker ||
         showShareAppModal ||
         showExitModal ||
         showPermissionPrompt ||
@@ -877,7 +923,16 @@ export default function App() {
         isPullingRef.current = true;
       }
     },
-    [viewerIndex, showAbout, showShareAppModal, showExitModal, showPermissionPrompt, showFullPageAd]
+    [
+      viewerIndex,
+      showAbout,
+      showContactUs,
+      showLanguagePicker,
+      showShareAppModal,
+      showExitModal,
+      showPermissionPrompt,
+      showFullPageAd,
+    ]
   );
 
   const handleTouchMove = useCallback(
@@ -958,14 +1013,14 @@ export default function App() {
 
       if (goNext) {
         const nextIdx = currentIdx + 1;
-        applyPagerTransform(0, false, nextIdx);
+        applyPagerTransform(0, false, nextIdx, true);
         setTabSlideDir('right');
         setActiveTab(TAB_ORDER[nextIdx]);
         setViewerIndex(null);
         if (window.scrollY > 0) window.scrollTo(0, 0);
       } else if (goPrev) {
         const prevIdx = currentIdx - 1;
-        applyPagerTransform(0, false, prevIdx);
+        applyPagerTransform(0, false, prevIdx, true);
         setTabSlideDir('left');
         setActiveTab(TAB_ORDER[prevIdx]);
         setViewerIndex(null);
@@ -1004,7 +1059,7 @@ export default function App() {
       if (!files || files.length === 0) return;
       const scanned = scanFolderFileList(files);
       if (scanned.length === 0) {
-        showToast('No status images, videos, or stickers found.');
+        showToast(tRef.current.toastNoStatusesFound);
       } else {
         setHasPermission(true);
         setViewedStatuses((prev) => {
@@ -1017,11 +1072,11 @@ export default function App() {
           lastLiveSignatureRef.current = merged.map((i) => `${i.id}:${i.createdAt}:${i.size}`).join('|');
           return merged;
         });
-        showToast(`${scanned.length} WhatsApp statuses loaded!`);
+        showToast(format(tRef.current.toastStatusesLoaded, { count: scanned.length }));
       }
       e.target.value = '';
     },
-    [showToast]
+    [showToast, format]
   );
 
   const savedIdSet = useMemo(() => new Set(savedIds), [savedIds]);
@@ -1155,14 +1210,14 @@ export default function App() {
         };
         await putSavedStatus(savedCopy, storageBlob);
         setSavedIds((prev) => (prev.includes(savedCopy.id) ? prev : [savedCopy.id, ...prev]));
-        showToast(`Saved: ${filename}`);
+        showToast(format(tRef.current.toastSavedPrefix, { name: filename }));
       } catch {
-        showToast('Could not save right now.');
+        showToast(tRef.current.toastSaveFailed);
       } finally {
         setSavingId(null);
       }
     },
-    [showToast]
+    [showToast, format]
   );
 
   const handleShare = useCallback(
@@ -1173,7 +1228,7 @@ export default function App() {
         );
         const status = await shareItemMedia(item, 'share');
         showToast(
-          status === 'shared' ? 'Share opened' : 'Saved to Gallery — ready to share!'
+          status === 'shared' ? tRef.current.toastShareOpened : tRef.current.toastSavedReadyShare
         );
         // NEVER interrupt with an ad while WhatsApp / Share Sheet is opening!
         // In Android APK, MainActivity.onResume triggers __onPostShareReturn strictly AFTER user returns.
@@ -1187,7 +1242,7 @@ export default function App() {
           }
         }
       } catch {
-        showToast('Could not open share right now.');
+        showToast(tRef.current.toastShareFailed);
       }
     },
     [showToast, triggerFullPageAd]
@@ -1202,8 +1257,8 @@ export default function App() {
         const status = await shareItemMedia(item, 'reshare');
         showToast(
           status === 'shared'
-            ? 'Select WhatsApp → My Status to repost!'
-            : 'Saved to Gallery — open WhatsApp Status to post!'
+            ? tRef.current.toastRepostInstruction
+            : tRef.current.toastSavedReadyRepost
         );
         // NEVER interrupt with an ad while WhatsApp Status composer is opening!
         // In Android APK, MainActivity.onResume triggers __onPostShareReturn strictly AFTER status is shared & user returns.
@@ -1217,16 +1272,14 @@ export default function App() {
           }
         }
       } catch {
-        showToast('Could not open WhatsApp repost right now.');
+        showToast(tRef.current.toastRepostFailed);
       }
     },
     [showToast, triggerFullPageAd]
   );
 
   const appShareUrl = 'https://status.vidsaver.in';
-  const appShareMessage =
-    'Save WhatsApp Status Images, Videos & Stickers directly to your phone gallery with Status Saver (Powered By Bharat Tools)!\n\n' +
-    appShareUrl;
+  const appShareMessage = `${t.shareAppMessage}\n\n${appShareUrl}`;
 
   const handleShareApp = useCallback(async () => {
     setMenuOpen(false);
@@ -1243,7 +1296,7 @@ export default function App() {
       try {
         await navigator.share({
           title: 'Status Saver',
-          text: 'Save WhatsApp Status Images, Videos & Stickers straight to Gallery!',
+          text: tRef.current.shareAppMessage,
           url: appShareUrl,
         });
         return;
@@ -1274,9 +1327,9 @@ export default function App() {
     label: string;
     Icon: React.ComponentType<{ className?: string }>;
   }[] = [
-    { key: 'images', label: 'Images', Icon: Images },
-    { key: 'videos', label: 'Videos', Icon: Clapperboard },
-    { key: 'stickers', label: 'Stickers', Icon: Sticker },
+    { key: 'images', label: t.tabImages, Icon: Images },
+    { key: 'videos', label: t.tabVideos, Icon: Clapperboard },
+    { key: 'stickers', label: t.tabStickers, Icon: Sticker },
   ];
 
   if (exitedScreen) {
@@ -1292,7 +1345,7 @@ export default function App() {
           Powered By Bharat Tools
         </p>
         <p className="mt-2 text-sm text-white/85">
-          Reopen anytime to view and save new WhatsApp statuses.
+          {t.reopenSubtitle}
         </p>
         <button
           type="button"
@@ -1303,7 +1356,7 @@ export default function App() {
           }}
           className="mt-6 min-h-[44px] px-6 rounded-xl bg-white text-[#C2410C] text-sm font-bold hover:bg-[#FFF7ED] transition-colors cursor-pointer shadow-lg"
         >
-          Reopen App
+          {t.reopenAppBtn}
         </button>
       </div>
     );
@@ -1354,7 +1407,7 @@ export default function App() {
             {/* Zone 2: Desktop Category Tabs (Images · Videos · Stickers) */}
             <nav
               aria-label="Status categories"
-              className="hidden md:flex items-center gap-6 text-[15px] font-bold tracking-wide"
+              className="hidden md:flex items-center gap-5 text-[13.5px] font-bold tracking-normal"
             >
               {tabs.map(({ key, label, Icon }) => {
                 const active = activeTab === key;
@@ -1363,73 +1416,121 @@ export default function App() {
                     key={key}
                     type="button"
                     onClick={() => switchTab(key)}
-                    className={`relative inline-flex items-center gap-2 py-4 px-2.5 transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                    className={`relative inline-flex items-center gap-1.5 py-3.5 px-2 transition-all whitespace-nowrap shrink-0 cursor-pointer ${
                       active
                         ? 'text-white opacity-100'
                         : 'text-white/80 hover:text-white'
                     }`}
                   >
-                    <Icon className={`h-5 w-5 shrink-0 ${active ? 'stroke-[2.4]' : 'stroke-[2]'}`} />
-                    <span>{label}</span>
+                    <Icon className={`h-4 w-4 shrink-0 ${active ? 'stroke-[2.3]' : 'stroke-[1.9]'}`} />
+                    <span className="leading-[1.5] py-0.5">{label}</span>
                     {active && (
-                      <span className="absolute inset-x-1 bottom-0 h-[3.5px] rounded-t-full bg-white shadow-[0_-1px_8px_rgba(255,255,255,0.75)]" />
+                      <span className="absolute inset-x-1 bottom-0 h-[3px] rounded-t-full bg-white shadow-[0_-1px_8px_rgba(255,255,255,0.75)]" />
                     )}
                   </button>
                 );
               })}
             </nav>
 
-            {/* Zone 3: PWA Install + Right-side 3-Dots Menu */}
-            <div className="flex items-center gap-1.5 shrink-0">
+            {/* Zone 3: PWA Install + Sleek Circular '文A' Language Icon + Sleek Circular Animated 3-Lines Menu */}
+            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
               <PWAInstallButton />
+
+              <LanguagePicker
+                open={showLanguagePicker}
+                onOpenChange={(next) => {
+                  setShowLanguagePicker(next);
+                  if (next) setMenuOpen(false);
+                }}
+              />
 
               <div className="relative" ref={menuRef}>
                 <button
                   type="button"
-                  onClick={() => setMenuOpen((o) => !o)}
-                  aria-label="More options"
+                  onClick={() => {
+                    setShowLanguagePicker(false);
+                    setMenuOpen((wasOpen) => {
+                      if (wasOpen) {
+                        playMenuCloseSound();
+                      } else {
+                        playMenuOpenSound();
+                      }
+                      return !wasOpen;
+                    });
+                  }}
+                  aria-label={t.moreOptions}
                   aria-expanded={menuOpen}
-                  className="flex h-10 w-10 items-center justify-center rounded-full text-white hover:bg-white/20 transition-colors cursor-pointer"
+                  className={`flex h-8 w-8 sm:h-9 sm:w-9 items-center justify-center rounded-full bg-white text-[#1C1410] shadow-sm ring-1 ring-black/5 hover:bg-[#FFF7ED] active:scale-90 transition-all duration-200 ease-[cubic-bezier(0.34,1.56,0.64,1)] cursor-pointer ${
+                    menuOpen ? 'scale-105 ring-2 ring-white/70 shadow-md' : 'scale-100'
+                  }`}
                 >
-                  <MoreVertical className="h-5 w-5" />
+                  {/* Sleek Animated 3 Horizontal Lines smoothly morphing into centered X */}
+                  <span className="relative flex h-[11px] w-[14px] flex-col items-center justify-between" aria-hidden="true">
+                    <span
+                      className={`block h-[2px] w-full rounded-full bg-[#1C1410] transition-transform duration-300 ease-[cubic-bezier(0.34,1.56,0.64,1)] origin-center ${
+                        menuOpen ? 'translate-y-[4.5px] rotate-45' : ''
+                      }`}
+                    />
+                    <span
+                      className={`block h-[2px] w-full rounded-full bg-[#1C1410] transition-all duration-200 ease-out ${
+                        menuOpen ? 'opacity-0 scale-x-0' : 'opacity-100 scale-x-100'
+                      }`}
+                    />
+                    <span
+                      className={`block h-[2px] w-full rounded-full bg-[#1C1410] transition-transform duration-300 ease-[cubic-bezier(0.34,1.56,0.64,1)] origin-center ${
+                        menuOpen ? '-translate-y-[4.5px] -rotate-45' : ''
+                      }`}
+                    />
+                  </span>
                 </button>
 
                 {menuOpen && (
                   <div
                     role="menu"
-                    className="absolute right-0 mt-1.5 w-52 overflow-hidden rounded-2xl bg-white text-[#1C1410] shadow-xl border border-[#F5DFCE] py-1.5 z-40"
+                    className="animate-popover-bloom absolute right-0 mt-2 w-56 overflow-hidden rounded-2xl bg-white text-[#1C1410] shadow-2xl border border-[#F5DFCE] py-1.5 z-40"
                   >
                     <button
                       type="button"
                       role="menuitem"
-                      onClick={handleRequestFolderPermission}
-                      className="flex w-full items-center gap-2.5 px-4 py-2.5 text-left text-sm font-semibold hover:bg-[#FFF5EC] transition-colors cursor-pointer"
+                      onClick={() => {
+                        playActionConfirmSound();
+                        handleShareApp();
+                      }}
+                      style={{ animationDelay: '20ms' }}
+                      className="animate-menu-item flex w-full items-center gap-2.5 px-4 py-2 text-left text-[13.5px] font-semibold hover:bg-[#FFF5EC] active:scale-[0.98] transition-all cursor-pointer"
                     >
-                      <FolderOpen className="h-4 w-4 text-[#EA580C]" />
-                      <span>WhatsApp Folder</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={handleShareApp}
-                      className="flex w-full items-center gap-2.5 px-4 py-2.5 text-left text-sm font-semibold hover:bg-[#FFF5EC] transition-colors cursor-pointer"
-                    >
-                      <Share2 className="h-4 w-4 text-[#EA580C]" />
-                      <span>Share App</span>
+                      <Share2 className="h-4 w-4 text-[#EA580C] shrink-0" />
+                      <span className="leading-[1.5] py-0.5 overflow-x-clip whitespace-nowrap text-ellipsis">{t.menuShareApp}</span>
                     </button>
 
                     <button
                       type="button"
                       role="menuitem"
                       onClick={() => {
+                        playActionConfirmSound();
+                        setMenuOpen(false);
+                        setShowContactUs(true);
+                      }}
+                      style={{ animationDelay: '55ms' }}
+                      className="animate-menu-item flex w-full items-center gap-2.5 px-4 py-2 text-left text-[13.5px] font-semibold hover:bg-[#FFF5EC] active:scale-[0.98] transition-all cursor-pointer"
+                    >
+                      <Mail className="h-4 w-4 text-[#EA580C] shrink-0" />
+                      <span className="leading-[1.5] py-0.5 overflow-x-clip whitespace-nowrap text-ellipsis">{contactCopy.menuLabel}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        playActionConfirmSound();
                         setMenuOpen(false);
                         setShowAbout(true);
                       }}
-                      className="flex w-full items-center gap-2.5 px-4 py-2.5 text-left text-sm font-semibold hover:bg-[#FFF5EC] transition-colors cursor-pointer"
+                      style={{ animationDelay: '90ms' }}
+                      className="animate-menu-item flex w-full items-center gap-2.5 px-4 py-2 text-left text-[13.5px] font-semibold hover:bg-[#FFF5EC] active:scale-[0.98] transition-all cursor-pointer"
                     >
-                      <Info className="h-4 w-4 text-[#EA580C]" />
-                      <span>About Us</span>
+                      <Info className="h-4 w-4 text-[#EA580C] shrink-0" />
+                      <span className="leading-[1.5] py-0.5 overflow-x-clip whitespace-nowrap text-ellipsis">{t.menuAboutUs}</span>
                     </button>
 
                     <div className="my-1 border-t border-[#F5E6DA]" />
@@ -1438,14 +1539,16 @@ export default function App() {
                       type="button"
                       role="menuitem"
                       onClick={() => {
+                        playActionConfirmSound();
                         setMenuOpen(false);
                         rotateScreenAds();
                         setShowExitModal(true);
                       }}
-                      className="flex w-full items-center gap-2.5 px-4 py-2.5 text-left text-sm font-semibold text-[#C2410C] hover:bg-[#FFF5EC] transition-colors cursor-pointer"
+                      style={{ animationDelay: '125ms' }}
+                      className="animate-menu-item flex w-full items-center gap-2.5 px-4 py-2 text-left text-[13.5px] font-semibold text-[#C2410C] hover:bg-[#FFF5EC] active:scale-[0.98] transition-all cursor-pointer"
                     >
-                      <LogOut className="h-4 w-4" />
-                      <span>Exit App</span>
+                      <LogOut className="h-4 w-4 shrink-0" />
+                      <span className="leading-[1.5] py-0.5 overflow-x-clip whitespace-nowrap text-ellipsis">{t.menuExitApp}</span>
                     </button>
                   </div>
                 )}
@@ -1454,7 +1557,7 @@ export default function App() {
           </div>
         </header>
 
-        {/* Mobile Styled Category Bar (Images · Videos · Stickers) — Unified Solid #EA580C with Live Gliding Indicator */}
+        {/* Mobile Styled Category Bar (Images · Videos · Stickers) — Sleek Icons & Unclipped Multi-Script Labels */}
         <div className="md:hidden relative bg-[#EA580C] text-white">
           <div className="grid grid-cols-3">
             {tabs.map(({ key, label, Icon }) => {
@@ -1464,21 +1567,21 @@ export default function App() {
                   key={key}
                   type="button"
                   onClick={() => switchTab(key)}
-                  className={`relative flex items-center justify-center min-h-[54px] px-1.5 transition-colors duration-200 whitespace-nowrap cursor-pointer ${
+                  className={`relative flex items-center justify-center min-h-[46px] px-1 transition-colors duration-200 whitespace-nowrap cursor-pointer ${
                     active ? 'text-white' : 'text-white/80'
                   }`}
                 >
                   <span
-                    className={`inline-flex items-center gap-2 rounded-xl px-3 py-1.5 transition-all duration-200 ${
-                      active ? 'bg-white/18 shadow-2xs scale-[1.03]' : ''
+                    className={`inline-flex max-w-full items-center gap-1.5 rounded-xl px-2.5 py-1 transition-all duration-200 ${
+                      active ? 'bg-white/18 shadow-2xs scale-[1.02]' : ''
                     }`}
                   >
                     <Icon
-                      className={`h-5 w-5 shrink-0 ${
-                        active ? 'stroke-[2.4] drop-shadow-xs' : 'stroke-[2]'
+                      className={`h-4 w-4 shrink-0 ${
+                        active ? 'stroke-[2.3] drop-shadow-xs' : 'stroke-[1.9]'
                       }`}
                     />
-                    <span className="text-[15px] font-bold tracking-wide leading-none">
+                    <span className="text-[13px] font-bold tracking-normal leading-[1.45] py-0.5 overflow-x-clip whitespace-nowrap text-ellipsis">
                       {label}
                     </span>
                   </span>
@@ -1523,7 +1626,7 @@ export default function App() {
               className={`h-4 w-4 ${isRefreshing ? 'animate-spin' : ''}`}
             />
             <span ref={pullLabelRef}>
-              {isRefreshing ? 'Loading WhatsApp statuses...' : 'Pull down to refresh'}
+              {isRefreshing ? t.loadingStatuses : t.pullToRefresh}
             </span>
           </div>
         </div>
@@ -1538,14 +1641,14 @@ export default function App() {
               const tabChunks = chunksByTab[tabKey];
               const emptyTitle =
                 tabKey === 'images'
-                  ? 'No Status Images Yet'
+                  ? t.emptyImagesTitle
                   : tabKey === 'videos'
-                    ? 'No Status Videos Yet'
-                    : 'No Status Stickers Yet';
+                    ? t.emptyVideosTitle
+                    : t.emptyStickersTitle;
               const emptySubtitle =
                 tabKey === 'stickers'
-                  ? 'Sticker statuses viewed in WhatsApp will appear here automatically. Pull down anytime to refresh.'
-                  : 'View any status in WhatsApp, then pull down from the top of the screen to see it here instantly.';
+                  ? t.emptyStickersSubtitle
+                  : t.emptyMediaSubtitle;
               const EmptyIcon =
                 tabKey === 'images' ? Images : tabKey === 'videos' ? Clapperboard : Sticker;
 
@@ -1579,17 +1682,17 @@ export default function App() {
                           </div>
 
                           <h2 className="mt-4 text-lg font-bold text-[#1C1410]">
-                            Use This Folder Permission
+                            {t.permissionTitle}
                           </h2>
 
                           <p className="mt-2 text-xs sm:text-sm leading-relaxed text-[#6B5446]">
-                            Opens your WhatsApp <strong className="text-[#1C1410]">.Statuses</strong> folder directly. Simply tap <strong className="text-[#EA580C]">Use this folder</strong> → <strong className="text-[#1C1410]">Allow</strong> once.
+                            {t.permissionCardDesc}
                           </p>
 
                           <div className="mt-4 flex items-start gap-2.5 rounded-2xl bg-[#FFF7ED] border border-[#F5D4BC] px-3.5 py-3 text-left">
                             <Lock className="h-4 w-4 shrink-0 text-[#EA580C] mt-0.5" />
                             <p className="text-[11.5px] leading-relaxed text-[#5C4A3F] font-medium">
-                              <strong className="text-[#1C1410]">100% Private &amp; Safe:</strong> Only your viewed WhatsApp statuses are read on your phone. None of your personal chats or data are ever accessed or shared.
+                              <strong className="text-[#1C1410]">{t.privacyTitle}</strong> {t.privacyCardDesc}
                             </p>
                           </div>
 
@@ -1599,7 +1702,7 @@ export default function App() {
                             className="mt-5 inline-flex w-full items-center justify-center gap-2 min-h-[46px] rounded-xl bg-gradient-to-r from-[#EA580C] to-[#F97316] px-5 text-sm font-bold text-white shadow-sm hover:brightness-105 active:scale-[0.99] transition-all cursor-pointer"
                           >
                             <ShieldCheck className="h-4 w-4 shrink-0" />
-                            <span>Use This Folder</span>
+                            <span>{t.useThisFolderBtn}</span>
                           </button>
                         </div>
                       )
@@ -1749,7 +1852,7 @@ export default function App() {
       {!isOnline && (
         <div className="fixed bottom-16 left-3 z-40 flex items-center gap-1.5 rounded-lg bg-[#1C1410] px-3 py-1.5 text-xs font-semibold text-white shadow-md">
           <WifiOff className="h-3.5 w-3.5 text-[#FB923C]" />
-          <span>Offline</span>
+          <span>{t.offline}</span>
         </div>
       )}
 
@@ -1781,10 +1884,10 @@ export default function App() {
                 <ShieldCheck className="h-6 w-6 text-white" />
               </div>
               <h2 id="wa-folder-permission-title" className="mt-3 text-lg font-bold">
-                Use This Folder Permission
+                {t.permissionTitle}
               </h2>
               <p className="mt-1 text-xs text-white/95">
-                Opens WhatsApp <strong>.Statuses</strong> directly — just tap <strong>Use this folder</strong> → <strong>Allow</strong>
+                {t.permissionModalDesc}
               </p>
             </div>
 
@@ -1792,7 +1895,7 @@ export default function App() {
               <div className="mb-4 flex items-start gap-2.5 rounded-2xl bg-[#FFF7ED] border border-[#F5D4BC] px-3.5 py-3 text-left">
                 <Lock className="h-4 w-4 shrink-0 text-[#EA580C] mt-0.5" />
                 <p className="text-xs leading-relaxed text-[#5C4A3F] font-medium">
-                  <strong className="text-[#1C1410]">100% Private &amp; Safe:</strong> One-time setup used only to save WhatsApp statuses on your phone. None of your personal data is ever collected or shared anywhere.
+                  <strong className="text-[#1C1410]">{t.privacyTitle}</strong> {t.privacyModalDesc}
                 </p>
               </div>
 
@@ -1802,14 +1905,14 @@ export default function App() {
                   onClick={() => setShowPermissionPrompt(false)}
                   className="flex-1 min-h-[44px] rounded-xl border border-[#E7CFC0] bg-[#FFF8F3] text-[#5C4A3F] text-sm font-bold hover:bg-[#FFEDD5] transition-colors cursor-pointer"
                 >
-                  Later
+                  {t.laterBtn}
                 </button>
                 <button
                   type="button"
                   onClick={handleRequestFolderPermission}
                   className="flex-1 min-h-[44px] rounded-xl bg-[#EA580C] text-white text-sm font-bold hover:bg-[#C2410C] transition-colors cursor-pointer"
                 >
-                  Use This Folder
+                  {t.useThisFolderBtn}
                 </button>
               </div>
             </div>
@@ -1834,13 +1937,13 @@ export default function App() {
               <div className="flex items-center gap-2.5">
                 <Share2 className="h-5 w-5" />
                 <h2 id="share-app-sheet-title" className="text-base font-bold">
-                  Share Status Saver
+                  {t.shareAppTitle}
                 </h2>
               </div>
               <button
                 type="button"
                 onClick={() => setShowShareAppModal(false)}
-                aria-label="Close share options"
+                aria-label={t.closeAbout}
                 className="flex h-8 w-8 items-center justify-center rounded-full bg-white/15 hover:bg-white/25 transition-colors cursor-pointer"
               >
                 <X className="h-4 w-4" />
@@ -1860,7 +1963,7 @@ export default function App() {
               </a>
 
               <a
-                href={`https://t.me/share/url?url=${encodeURIComponent(appShareUrl)}&text=${encodeURIComponent('Save WhatsApp Status Images, Videos & Stickers straight to Gallery!')}`}
+                href={`https://t.me/share/url?url=${encodeURIComponent(appShareUrl)}&text=${encodeURIComponent(t.shareAppMessage)}`}
                 target="_blank"
                 rel="noopener noreferrer"
                 onClick={() => setShowShareAppModal(false)}
@@ -1895,16 +1998,16 @@ export default function App() {
                 onClick={async () => {
                   try {
                     await navigator.clipboard.writeText(appShareUrl);
-                    showToast('App link copied!');
+                    showToast(t.toastLinkCopied);
                   } catch {
-                    showToast('Share: status.vidsaver.in');
+                    showToast('status.vidsaver.in');
                   }
                   setShowShareAppModal(false);
                 }}
                 className="col-span-2 flex items-center justify-center gap-2 rounded-2xl bg-[#EA580C] px-4 py-3 text-sm font-bold text-white hover:bg-[#C2410C] transition-colors cursor-pointer"
               >
                 <Copy className="h-4 w-4" />
-                <span>Copy App Link</span>
+                <span>{t.copyAppLink}</span>
               </button>
             </div>
           </div>
@@ -1938,6 +2041,15 @@ export default function App() {
         <AboutUsModal
           onClose={() => setShowAbout(false)}
           onShareApp={handleShareApp}
+          onNotify={showToast}
+        />
+      )}
+
+      {/* Contact Us Modal (Sponsorship, Branding, Business & Support on bharattools777@gmail.com) */}
+      {showContactUs && (
+        <ContactUsModal
+          onClose={() => setShowContactUs(false)}
+          onNotify={showToast}
         />
       )}
 

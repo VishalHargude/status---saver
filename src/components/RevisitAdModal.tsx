@@ -4,6 +4,7 @@ import { AppLogo } from './AppLogo';
 import { AdSenseSlot } from './AdSenseSlot';
 import { ADSENSE_SLOTS } from '../lib/adsense';
 import { getAdCreative } from '../data/adCreatives';
+import { useLanguage } from '../i18n/LanguageContext';
 
 interface RevisitAdModalProps {
   adSeed?: number;
@@ -20,6 +21,7 @@ export const RevisitAdModal: React.FC<RevisitAdModalProps> = ({
   durationSeconds = 5,
   onComplete,
 }) => {
+  const { t } = useLanguage();
   const totalMs = Math.max(1000, durationSeconds * 1000 || DEFAULT_DURATION_MS);
   const [elapsedMs, setElapsedMs] = useState<number>(0);
   const lastTickRef = useRef<number>(Date.now());
@@ -92,7 +94,7 @@ export const RevisitAdModal: React.FC<RevisitAdModalProps> = ({
             onClick={onComplete}
             className="inline-flex items-center gap-1.5 min-h-[42px] px-4 rounded-full bg-white text-[#C2410C] text-xs sm:text-sm font-extrabold shadow-md hover:bg-[#FFF7ED] active:scale-95 transition-all whitespace-nowrap shrink-0 cursor-pointer"
           >
-            <span>Continue to App</span>
+            <span>{t.continueToApp}</span>
             <ArrowRight className="h-4 w-4" />
           </button>
         ) : (

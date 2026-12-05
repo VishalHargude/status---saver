@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Check, Film, Image as ImageIcon, Play } from 'lucide-react';
 import { StatusItem } from '../types';
+import { useLanguage } from '../i18n/LanguageContext';
 
 interface StatusCardProps {
   item: StatusItem;
@@ -13,6 +14,7 @@ const StatusCardInner: React.FC<StatusCardProps> = ({
   isSaved,
   onOpen,
 }) => {
+  const { t } = useLanguage();
   const [imgError, setImgError] = useState(false);
   const isSticker = item.kind === 'sticker';
   const isVideo = item.kind === 'video';
@@ -84,7 +86,7 @@ const StatusCardInner: React.FC<StatusCardProps> = ({
         {/* Subtle saved checkmark indicator */}
         {isSaved && (
           <span
-            aria-label="Saved in Gallery"
+            aria-label={t.savedInGallery}
             className="pointer-events-none absolute top-1.5 left-1.5 flex h-5 w-5 items-center justify-center rounded-full bg-[#EA580C] text-white shadow-xs"
           >
             <Check className="h-3 w-3 stroke-[3]" />

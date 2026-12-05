@@ -24,6 +24,7 @@ import { AppLogo } from './AppLogo';
 import { AdSenseSlot } from './AdSenseSlot';
 import { ADSENSE_SLOTS } from '../lib/adsense';
 import { getAdCreative } from '../data/adCreatives';
+import { useLanguage } from '../i18n/LanguageContext';
 
 interface StatusViewerModalProps {
   items: StatusItem[];
@@ -73,6 +74,7 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
   onShare,
   onReshare,
 }) => {
+  const { t } = useLanguage();
   const item = items[activeIndex];
   const prevItem = activeIndex > 0 ? items[activeIndex - 1] : null;
   const nextItem = activeIndex < items.length - 1 ? items[activeIndex + 1] : null;
@@ -81,9 +83,8 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
   const [isPlaying, setIsPlaying] = useState<boolean>(true);
   const [videoElapsed, setVideoElapsed] = useState<number>(0);
 
-  // Zoom, Pan & Zero-Re-Render 60-120fps 3-Slide Carousel state
+  // Zoom UI state (synced ONLY on gesture start/end or button tap — NEVER per-frame during pinch/pan!)
   const [zoom, setZoom] = useState<number>(1);
-  const [pan, setPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const [isDragging, setIsDragging] = useState<boolean>(false);
 
   // One-time swipe discovery hint
@@ -98,12 +99,23 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
 
   const stageRef = useRef<HTMLDivElement | null>(null);
   const trackRef = useRef<HTMLDivElement | null>(null);
+  const zoomImgRef = useRef<HTMLImageElement | null>(null);
   const dragXRef = useRef<number>(0);
+  const zoomRef = useRef<number>(1);
+  const panRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+  const zoomRafRef = useRef<number | null>(null);
+  const pendingZoomFrameRef = useRef<{ z: number; x: number; y: number } | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const isAnimatingRef = useRef<boolean>(false);
   const swipeTimerRef = useRef<number | null>(null);
-  const pinchStartDistRef = useRef<number | null>(null);
-  const pinchStartZoomRef = useRef<number>(1);
+  const pinchRef = useRef<{
+    startDist: number;
+    startZoom: number;
+    startPanX: number;
+    startPanY: number;
+    startMidX: number;
+    startMidY: number;
+  } | null>(null);
   const dragStartRef = useRef<{
     x: number;
     y: number;
@@ -120,6 +132,7 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
     window.AndroidStatusBridge?.setFullscreenMode?.(true);
     return () => {
       if (swipeTimerRef.current) window.clearTimeout(swipeTimerRef.current);
+      if (zoomRafRef.current !== null) window.cancelAnimationFrame(zoomRafRef.current);
       window.AndroidStatusBridge?.setFullscreenMode?.(false);
     };
   }, []);
@@ -162,21 +175,64 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
     const el = trackRef.current;
     if (!el) return;
     el.style.transition = animate
-      ? `transform ${durationMs}ms cubic-bezier(0.22, 1, 0.36, 1)`
+      ? `transform ${durationMs}ms cubic-bezier(0.16, 1, 0.3, 1)`
       : 'none';
-    el.style.transform = `translate3d(${x}px, 0, 0)`;
+    el.style.transform = `translate3d(${x.toFixed(1)}px, 0, 0)`;
   }, []);
 
-  // Reset track to 0 synchronously AFTER React swaps activeIndex slide and BEFORE browser paint — ZERO 1-frame flash!
+  // Pure GPU direct-DOM transform for 60/120fps silky pinch-zoom & pan — ZERO React re-renders per frame!
+  const applyZoomTransform = useCallback(
+    (z: number, x: number, y: number, animate: boolean, durationMs = 240) => {
+      if (zoomRafRef.current !== null) {
+        window.cancelAnimationFrame(zoomRafRef.current);
+        zoomRafRef.current = null;
+      }
+      pendingZoomFrameRef.current = null;
+      zoomRef.current = z;
+      panRef.current = { x, y };
+      const el = zoomImgRef.current;
+      if (!el) return;
+      el.style.transition = animate
+        ? `transform ${durationMs}ms cubic-bezier(0.16, 1, 0.3, 1)`
+        : 'none';
+      el.style.transform = `translate3d(${x.toFixed(2)}px, ${y.toFixed(2)}px, 0) scale(${z.toFixed(4)})`;
+    },
+    []
+  );
+
+  // Batch high-frequency touchmove zoom/pan updates to exact display vsync via requestAnimationFrame
+  const scheduleLiveZoomTransform = useCallback((z: number, x: number, y: number) => {
+    zoomRef.current = z;
+    panRef.current = { x, y };
+    pendingZoomFrameRef.current = { z, x, y };
+    if (zoomRafRef.current !== null) return;
+    zoomRafRef.current = window.requestAnimationFrame(() => {
+      zoomRafRef.current = null;
+      const frame = pendingZoomFrameRef.current;
+      const el = zoomImgRef.current;
+      if (!frame || !el) return;
+      el.style.transition = 'none';
+      el.style.transform = `translate3d(${frame.x.toFixed(2)}px, ${frame.y.toFixed(2)}px, 0) scale(${frame.z.toFixed(4)})`;
+    });
+  }, []);
+
+  const resetZoom = useCallback(
+    (animate = false) => {
+      applyZoomTransform(1, 0, 0, animate, 220);
+      setZoom(1);
+    },
+    [applyZoomTransform]
+  );
+
+  // Reset track AND zoom synchronously AFTER React swaps activeIndex slide and BEFORE browser paint — ZERO 1-frame glitch!
   useLayoutEffect(() => {
     applyTrackX(0, false);
-    isAnimatingRef.current = false;
-  }, [activeIndex, applyTrackX]);
-
-  const resetZoom = useCallback(() => {
+    applyZoomTransform(1, 0, 0, false);
     setZoom(1);
-    setPan({ x: 0, y: 0 });
-  }, []);
+    pinchRef.current = null;
+    dragStartRef.current = null;
+    isAnimatingRef.current = false;
+  }, [activeIndex, applyTrackX, applyZoomTransform]);
 
   // Smoothly animate the 3-slide carousel track to prev/next via GPU transform, then swap activeIndex with ZERO flash/jump
   const animateToSlide = useCallback(
@@ -210,7 +266,7 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
         setMenuOpen(false);
         setVideoElapsed(0);
         setIsPlaying(true);
-        resetZoom();
+        resetZoom(false);
         onNavigate(targetIndex);
         // Fire 5-status view counter right after slide commits cleanly
         window.requestAnimationFrame(() => {
@@ -280,12 +336,10 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
 
   const handleZoomStep = (delta: number) => {
     if (!canZoom || isFullPageAdOpen) return;
-    setZoom((prev) => {
-      const next = clampZoom(prev + delta);
-      if (next <= 1) setPan({ x: 0, y: 0 });
-      else setPan((p) => clampPan(p.x, p.y, next));
-      return next;
-    });
+    const next = clampZoom(zoomRef.current + delta);
+    const clamped = next <= 1 ? { x: 0, y: 0 } : clampPan(panRef.current.x, panRef.current.y, next);
+    applyZoomTransform(next, clamped.x, clamped.y, true, 220);
+    setZoom(next);
   };
 
   // Double-tap full zoom-in (focused toward tap point) <-> second double-tap full zoom-out to 1x
@@ -293,8 +347,8 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
     if (!canZoom || isFullPageAdOpen) return;
     setIsDragging(false);
     applyTrackX(0, false);
-    if (zoom > 1.05) {
-      resetZoom();
+    if (zoomRef.current > 1.05) {
+      resetZoom(true);
       return;
     }
     const targetZoom = FULL_DOUBLE_TAP_ZOOM;
@@ -302,12 +356,12 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
     if (rect && clientX !== undefined && clientY !== undefined) {
       const offsetX = (rect.left + rect.width / 2 - clientX) * (targetZoom - 1);
       const offsetY = (rect.top + rect.height / 2 - clientY) * (targetZoom - 1);
-      setZoom(targetZoom);
-      setPan(clampPan(offsetX, offsetY, targetZoom));
+      const clamped = clampPan(offsetX, offsetY, targetZoom);
+      applyZoomTransform(targetZoom, clamped.x, clamped.y, true, 260);
     } else {
-      setZoom(targetZoom);
-      setPan({ x: 0, y: 0 });
+      applyZoomTransform(targetZoom, 0, 0, true, 260);
     }
+    setZoom(targetZoom);
   };
 
   const handleDesktopDoubleClick = (e: React.MouseEvent) => {
@@ -317,26 +371,26 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
   };
 
   const computeDampedDrag = (rawDx: number): number => {
-    if (rawDx > 0 && !prevItem) return Math.round(rawDx * 0.25);
-    if (rawDx < 0 && !nextItem) return Math.round(rawDx * 0.25);
-    return Math.round(rawDx);
+    if (rawDx > 0 && !prevItem) return rawDx * 0.24;
+    if (rawDx < 0 && !nextItem) return rawDx * 0.24;
+    return rawDx;
   };
 
   const finishHorizontalGesture = (finalDx: number, elapsedMs: number) => {
     const stageW = stageRef.current?.clientWidth || window.innerWidth;
     const velocity = Math.abs(finalDx) / Math.max(1, elapsedMs);
-    const threshold = Math.min(68, stageW * 0.16);
-    const remainingRatio = Math.max(0.25, 1 - Math.abs(finalDx) / Math.max(240, stageW));
+    const threshold = Math.min(60, stageW * 0.14);
+    const remainingRatio = Math.max(0.2, 1 - Math.abs(finalDx) / Math.max(240, stageW));
     const glideMs = Math.round(
-      Math.max(170, Math.min(265, (velocity > 0.65 ? 190 : 260) * (0.55 + remainingRatio * 0.45)))
+      Math.max(165, Math.min(265, (velocity > 0.6 ? 185 : 255) * (0.5 + remainingRatio * 0.5)))
     );
 
-    if ((finalDx <= -threshold || (finalDx <= -22 && velocity > 0.28)) && nextItem) {
+    if ((finalDx <= -threshold || (finalDx <= -18 && velocity > 0.22)) && nextItem) {
       animateToSlide('next', glideMs);
-    } else if ((finalDx >= threshold || (finalDx >= 22 && velocity > 0.28)) && prevItem) {
+    } else if ((finalDx >= threshold || (finalDx >= 18 && velocity > 0.22)) && prevItem) {
       animateToSlide('prev', glideMs);
     } else {
-      applyTrackX(0, true, 220);
+      applyTrackX(0, true, 230);
     }
   };
 
@@ -344,10 +398,24 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
     if (isFullPageAdOpen || isAnimatingRef.current) return;
 
     if (canZoom && e.touches.length === 2) {
-      pinchStartDistRef.current = getTouchDistance(e.touches[0], e.touches[1]);
-      pinchStartZoomRef.current = zoom;
+      const rect = stageRef.current?.getBoundingClientRect();
+      const cx = rect ? rect.left + rect.width / 2 : window.innerWidth / 2;
+      const cy = rect ? rect.top + rect.height / 2 : window.innerHeight / 2;
+      const midX = (e.touches[0].clientX + e.touches[1].clientX) / 2 - cx;
+      const midY = (e.touches[0].clientY + e.touches[1].clientY) / 2 - cy;
+
+      pinchRef.current = {
+        startDist: Math.max(10, getTouchDistance(e.touches[0], e.touches[1])),
+        startZoom: zoomRef.current,
+        startPanX: panRef.current.x,
+        startPanY: panRef.current.y,
+        startMidX: midX,
+        startMidY: midY,
+      };
       dragStartRef.current = null;
       applyTrackX(0, false);
+      // Cancel any ongoing CSS transition immediately so live pinch tracks at 120fps with zero lag
+      if (zoomImgRef.current) zoomImgRef.current.style.transition = 'none';
       return;
     }
 
@@ -367,11 +435,12 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
       lastTapRef.current = { time: now, x: t.clientX, y: t.clientY };
 
       applyTrackX(0, false);
+      if (zoomImgRef.current) zoomImgRef.current.style.transition = 'none';
       dragStartRef.current = {
         x: t.clientX,
         y: t.clientY,
-        panX: pan.x,
-        panY: pan.y,
+        panX: panRef.current.x,
+        panY: panRef.current.y,
         time: now,
         axis: 'none',
       };
@@ -381,11 +450,37 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
   const handleTouchMove = (e: React.TouchEvent) => {
     if (isFullPageAdOpen || isAnimatingRef.current) return;
 
-    if (canZoom && e.touches.length === 2 && pinchStartDistRef.current) {
-      const dist = getTouchDistance(e.touches[0], e.touches[1]);
-      const nextZoom = clampZoom((dist / pinchStartDistRef.current) * pinchStartZoomRef.current);
-      setZoom(nextZoom);
-      setPan((p) => (nextZoom <= 1.001 ? { x: 0, y: 0 } : clampPan(p.x, p.y, nextZoom)));
+    if (canZoom && e.touches.length === 2 && pinchRef.current) {
+      const p = pinchRef.current;
+      const dist = Math.max(10, getTouchDistance(e.touches[0], e.touches[1]));
+      const rawZoom = (dist / p.startDist) * p.startZoom;
+
+      // Soft native rubber-band elasticity past min/max bounds (snaps back smoothly on release)
+      let liveZoom = rawZoom;
+      if (rawZoom < MIN_ZOOM) {
+        liveZoom = MIN_ZOOM - (MIN_ZOOM - rawZoom) * 0.25;
+        liveZoom = Math.max(0.84, liveZoom);
+      } else if (rawZoom > MAX_ZOOM) {
+        liveZoom = MAX_ZOOM + (rawZoom - MAX_ZOOM) * 0.22;
+        liveZoom = Math.min(MAX_ZOOM + 0.65, liveZoom);
+      }
+
+      const rect = stageRef.current?.getBoundingClientRect();
+      const cx = rect ? rect.left + rect.width / 2 : window.innerWidth / 2;
+      const cy = rect ? rect.top + rect.height / 2 : window.innerHeight / 2;
+      const midX = (e.touches[0].clientX + e.touches[1].clientX) / 2 - cx;
+      const midY = (e.touches[0].clientY + e.touches[1].clientY) / 2 - cy;
+
+      const scaleChange = liveZoom / p.startZoom;
+      const nextPanX = midX - (p.startMidX - p.startPanX) * scaleChange;
+      const nextPanY = midY - (p.startMidY - p.startPanY) * scaleChange;
+
+      if (liveZoom <= 1.001) {
+        scheduleLiveZoomTransform(liveZoom, nextPanX * 0.25, nextPanY * 0.25);
+      } else {
+        const clamped = clampPan(nextPanX, nextPanY, liveZoom);
+        scheduleLiveZoomTransform(liveZoom, clamped.x, clamped.y);
+      }
       return;
     }
 
@@ -394,9 +489,13 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
       const dx = t.clientX - dragStartRef.current.x;
       const dy = t.clientY - dragStartRef.current.y;
 
-      if (zoom > 1.01 && canZoom) {
-        setIsDragging(true);
-        setPan(clampPan(dragStartRef.current.panX + dx, dragStartRef.current.panY + dy, zoom));
+      if (zoomRef.current > 1.01 && canZoom) {
+        const clamped = clampPan(
+          dragStartRef.current.panX + dx,
+          dragStartRef.current.panY + dy,
+          zoomRef.current
+        );
+        scheduleLiveZoomTransform(zoomRef.current, clamped.x, clamped.y);
         return;
       }
 
@@ -412,11 +511,52 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
     }
   };
 
-  const handleTouchEnd = () => {
-    pinchStartDistRef.current = null;
+  const handleTouchEnd = (e: React.TouchEvent) => {
+    // Seamless 2-to-1 finger handoff while zoomed: keep panning smoothly with the remaining finger (ZERO jump!)
+    if (pinchRef.current && e.touches.length === 1) {
+      pinchRef.current = null;
+      const t = e.touches[0];
+      dragStartRef.current = {
+        x: t.clientX,
+        y: t.clientY,
+        panX: panRef.current.x,
+        panY: panRef.current.y,
+        time: Date.now(),
+        axis: 'none',
+      };
+      return;
+    }
+
+    const wasPinching = pinchRef.current !== null;
+    pinchRef.current = null;
     if (isDragging) setIsDragging(false);
 
-    if (zoom <= 1.01 && dragStartRef.current && dragStartRef.current.axis === 'x') {
+    if (wasPinching || zoomRef.current !== 1) {
+      if (zoomRef.current <= 1.03) {
+        applyZoomTransform(1, 0, 0, true, 220);
+        setZoom(1);
+      } else if (zoomRef.current > MAX_ZOOM) {
+        const clamped = clampPan(panRef.current.x, panRef.current.y, MAX_ZOOM);
+        applyZoomTransform(MAX_ZOOM, clamped.x, clamped.y, true, 220);
+        setZoom(MAX_ZOOM);
+      } else {
+        const clamped = clampPan(panRef.current.x, panRef.current.y, zoomRef.current);
+        const needsClamp =
+          Math.abs(clamped.x - panRef.current.x) > 0.5 ||
+          Math.abs(clamped.y - panRef.current.y) > 0.5;
+        if (needsClamp) {
+          applyZoomTransform(zoomRef.current, clamped.x, clamped.y, true, 180);
+        }
+        setZoom(Number(zoomRef.current.toFixed(2)));
+      }
+    }
+
+    if (
+      !wasPinching &&
+      zoomRef.current <= 1.01 &&
+      dragStartRef.current &&
+      dragStartRef.current.axis === 'x'
+    ) {
       const elapsed = Date.now() - dragStartRef.current.time;
       finishHorizontalGesture(dragXRef.current, elapsed);
     } else if (dragXRef.current !== 0) {
@@ -428,12 +568,13 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
   const handleMouseDown = (e: React.MouseEvent) => {
     if (isFullPageAdOpen || isAnimatingRef.current || e.button !== 0) return;
     applyTrackX(0, false);
+    if (zoomImgRef.current) zoomImgRef.current.style.transition = 'none';
     setIsDragging(true);
     dragStartRef.current = {
       x: e.clientX,
       y: e.clientY,
-      panX: pan.x,
-      panY: pan.y,
+      panX: panRef.current.x,
+      panY: panRef.current.y,
       time: Date.now(),
       axis: 'none',
     };
@@ -444,8 +585,13 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
     const dx = e.clientX - dragStartRef.current.x;
     const dy = e.clientY - dragStartRef.current.y;
 
-    if (zoom > 1.01 && canZoom) {
-      setPan(clampPan(dragStartRef.current.panX + dx, dragStartRef.current.panY + dy, zoom));
+    if (zoomRef.current > 1.01 && canZoom) {
+      const clamped = clampPan(
+        dragStartRef.current.panX + dx,
+        dragStartRef.current.panY + dy,
+        zoomRef.current
+      );
+      scheduleLiveZoomTransform(zoomRef.current, clamped.x, clamped.y);
     } else if (items.length > 1) {
       if (dragStartRef.current.axis === 'none' && (Math.abs(dx) > 5 || Math.abs(dy) > 5)) {
         dragStartRef.current.axis = Math.abs(dx) >= Math.abs(dy) ? 'x' : 'y';
@@ -459,7 +605,7 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
   const handleMouseUpOrLeave = () => {
     if (!isDragging) return;
     setIsDragging(false);
-    if (zoom <= 1.01 && dragStartRef.current && dragStartRef.current.axis === 'x') {
+    if (zoomRef.current <= 1.01 && dragStartRef.current && dragStartRef.current.axis === 'x') {
       const elapsed = Date.now() - dragStartRef.current.time;
       finishHorizontalGesture(dragXRef.current, elapsed);
     } else if (dragXRef.current !== 0) {
@@ -489,21 +635,14 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
           }`}
         >
           <img
+            ref={isCenter ? zoomImgRef : undefined}
             src={slide.previewUrl}
             alt=""
             draggable={false}
             loading="eager"
             decoding="async"
             referrerPolicy="no-referrer"
-            style={
-              isCenter
-                ? {
-                    transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoom})`,
-                    transition: isDragging ? 'none' : 'transform 260ms cubic-bezier(0.22, 1, 0.36, 1)',
-                    backfaceVisibility: 'hidden',
-                  }
-                : { backfaceVisibility: 'hidden' }
-            }
+            style={{ backfaceVisibility: 'hidden' }}
             className="h-full w-full object-contain p-6 sm:p-10 origin-center will-change-transform"
           />
         </div>
@@ -563,21 +702,14 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
         }`}
       >
         <img
+          ref={isCenter && !slideIsVideo ? zoomImgRef : undefined}
           src={slide.previewUrl}
           alt=""
           draggable={false}
           loading="eager"
           decoding="async"
           referrerPolicy="no-referrer"
-          style={
-            isCenter && !slideIsVideo
-              ? {
-                  transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoom})`,
-                  transition: isDragging ? 'none' : 'transform 260ms cubic-bezier(0.22, 1, 0.36, 1)',
-                  backfaceVisibility: 'hidden',
-                }
-              : { backfaceVisibility: 'hidden' }
-          }
+          style={{ backfaceVisibility: 'hidden' }}
           className="h-full w-full object-contain origin-center will-change-transform"
         />
 
@@ -651,7 +783,7 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
                 type="button"
                 onClick={() => handleZoomStep(-0.5)}
                 disabled={zoom <= MIN_ZOOM}
-                aria-label="Zoom out"
+                aria-label={t.zoomOut}
                 className="flex h-8 w-8 items-center justify-center rounded-full bg-white/15 text-white hover:bg-white/25 disabled:opacity-40 transition-colors cursor-pointer"
               >
                 <ZoomOut className="h-4 w-4" />
@@ -660,7 +792,7 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
                 type="button"
                 onClick={() => handleZoomStep(0.5)}
                 disabled={zoom >= MAX_ZOOM}
-                aria-label="Zoom in"
+                aria-label={t.zoomIn}
                 className="flex h-8 w-8 items-center justify-center rounded-full bg-white/15 text-white hover:bg-white/25 disabled:opacity-40 transition-colors cursor-pointer"
               >
                 <ZoomIn className="h-4 w-4" />
@@ -671,7 +803,7 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            aria-label="Close preview"
+            aria-label={t.closePreview}
             className="flex h-10 w-10 items-center justify-center rounded-full bg-white/20 text-white hover:bg-white/30 active:scale-95 transition-all cursor-pointer"
           >
             <X className="h-5 w-5" />
@@ -694,7 +826,7 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
           onMouseLeave={handleMouseUpOrLeave}
           onWheel={handleWheelZoom}
         >
-          {/* Sliding 3-panel carousel track — direct GPU ref transform (zero re-renders on swipe!) */}
+          {/* Sliding 3-panel carousel track — direct subpixel GPU ref transform (zero re-renders on swipe!) */}
           <div
             ref={trackRef}
             className={`relative h-full w-full will-change-transform ${
@@ -704,13 +836,17 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
             }`}
             style={{
               transform: 'translate3d(0, 0, 0)',
+              backfaceVisibility: 'hidden',
             }}
           >
             {prevItem && (
               <div
                 key={`prev_${prevItem.id}`}
                 className="absolute inset-0 h-full w-full"
-                style={{ transform: `translate3d(calc(-100% - ${SLIDE_GAP_PX}px), 0, 0)` }}
+                style={{
+                  transform: `translate3d(calc(-100% - ${SLIDE_GAP_PX}px), 0, 0)`,
+                  backfaceVisibility: 'hidden',
+                }}
               >
                 {renderSlide(prevItem, false)}
               </div>
@@ -719,7 +855,10 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
             <div
               key={`curr_${item.id}`}
               className="absolute inset-0 h-full w-full"
-              style={{ transform: 'translate3d(0, 0, 0)' }}
+              style={{
+                transform: 'translate3d(0, 0, 0)',
+                backfaceVisibility: 'hidden',
+              }}
             >
               {renderSlide(item, true)}
             </div>
@@ -728,7 +867,10 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
               <div
                 key={`next_${nextItem.id}`}
                 className="absolute inset-0 h-full w-full"
-                style={{ transform: `translate3d(calc(100% + ${SLIDE_GAP_PX}px), 0, 0)` }}
+                style={{
+                  transform: `translate3d(calc(100% + ${SLIDE_GAP_PX}px), 0, 0)`,
+                  backfaceVisibility: 'hidden',
+                }}
               >
                 {renderSlide(nextItem, false)}
               </div>
@@ -739,7 +881,7 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
           {showSwipeHint && !isFullPageAdOpen && items.length > 1 && (
             <div className="pointer-events-none absolute bottom-5 left-1/2 -translate-x-1/2 z-20 flex items-center gap-2 rounded-full bg-black/75 px-4 py-2 text-xs font-semibold text-white border border-white/15">
               <MoveHorizontal className="h-4 w-4 text-[#FF8A1F]" />
-              <span>Swipe left or right</span>
+              <span>{t.swipeHint}</span>
             </div>
           )}
         </div>
@@ -774,7 +916,7 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
                 } inline-flex items-center gap-3 min-h-[46px] pl-4 pr-2.5 rounded-full bg-white text-[#1C1410] border border-[#FED7AA] shadow-lg hover:bg-[#FFF7ED] active:scale-95 transition-[transform,opacity] duration-300 cursor-pointer whitespace-nowrap will-change-transform`}
               >
                 <span className="text-sm font-bold text-[#C2410C]">
-                  {isSaved ? 'Saved' : 'Save'}
+                  {isSaved ? t.savedBtn : t.saveBtn}
                 </span>
                 <span className="flex h-9 w-9 items-center justify-center rounded-full bg-[radial-gradient(circle_at_35%_28%,#FFB066_0%,#F26314_56%,#B83B08_100%)] text-white shadow-[inset_0_1.5px_2px_rgba(255,255,255,0.45),inset_0_-1.5px_3px_rgba(124,45,18,0.45)]">
                   {isSaved ? (
@@ -809,7 +951,7 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
                 } inline-flex items-center gap-3 min-h-[46px] pl-4 pr-2.5 rounded-full bg-white text-[#1C1410] border border-[#FED7AA] shadow-lg hover:bg-[#FFF7ED] active:scale-95 transition-[transform,opacity] duration-300 cursor-pointer whitespace-nowrap will-change-transform`}
               >
                 <span className="text-sm font-bold text-[#1C1410]">
-                  Share
+                  {t.shareBtn}
                 </span>
                 <span className="flex h-9 w-9 items-center justify-center rounded-full bg-[radial-gradient(circle_at_35%_28%,#FFB066_0%,#F26314_56%,#B83B08_100%)] text-white shadow-[inset_0_1.5px_2px_rgba(255,255,255,0.45),inset_0_-1.5px_3px_rgba(124,45,18,0.45)]">
                   <Share2 className="h-4 w-4" />
@@ -840,7 +982,7 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
                 } inline-flex items-center gap-3 min-h-[46px] pl-4 pr-2.5 rounded-full bg-white text-[#1C1410] border border-[#FED7AA] shadow-lg hover:bg-[#FFF7ED] active:scale-95 transition-[transform,opacity] duration-300 cursor-pointer whitespace-nowrap will-change-transform`}
               >
                 <span className="text-sm font-bold text-[#1C1410]">
-                  Repost / Status
+                  {t.repostStatusBtn}
                 </span>
                 <span className="flex h-9 w-9 items-center justify-center rounded-full bg-[radial-gradient(circle_at_35%_28%,#FFB066_0%,#EA580C_56%,#9A3412_100%)] text-white shadow-[inset_0_1.5px_2px_rgba(255,255,255,0.45),inset_0_-1.5px_3px_rgba(124,45,18,0.45)]">
                   <Send className="h-4 w-4 -translate-x-0.5 translate-y-0.5" />

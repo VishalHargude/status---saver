@@ -676,7 +676,7 @@ class MainActivity : AppCompatActivity() {
                 inlineAdViews[poolIdx] = null
 
                 val banner = AdView(this).apply {
-                    adUnitId = ADMOB_BOTTOM_BANNER_ID
+                    adUnitId = ADMOB_INLINE_BANNER_ID
                     setAdSize(chosenSize)
                     adListener = object : AdListener() {
                         override fun onAdLoaded() {
@@ -2168,11 +2168,12 @@ class MainActivity : AppCompatActivity() {
     companion object {
         private const val EXPECTED_PACKAGE_NAME = "com.vidsaver.statussaver"
         private const val ADMOB_BOTTOM_BANNER_ID = "ca-app-pub-9124179274908260/9392729034"
+        private const val ADMOB_INLINE_BANNER_ID = "ca-app-pub-9124179274908260/1290161125"
         private const val ADMOB_INTERSTITIAL_ID = "ca-app-pub-9124179274908260/1690653780"
         private const val INLINE_AD_POOL_SIZE = 2
         private const val KEY_TREE_URI = "wa_tree_uri"
         private const val KEY_LAST_STATUSES_JSON = "wa_last_statuses_json"
         private const val KEY_CACHE_VERSION = "web_cache_ver"
-        private const val CACHE_VERSION = 26
+        private const val CACHE_VERSION = 32
     }
 }
