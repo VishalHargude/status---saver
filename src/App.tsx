@@ -15,7 +15,6 @@ import {
   Send,
   Share2,
   ShieldCheck,
-  Smartphone,
   Sticker,
   WifiOff,
   X,
@@ -64,11 +63,10 @@ import {
 const PULL_THRESHOLD = 62;
 const MAX_PULL_DISTANCE = 108;
 const TAB_SWIPE_THRESHOLD = 52;
-const IDLE_FULL_AD_MS = 30_000;
-const REVISIT_AWAY_MS = 2_000;
-const LAUNCH_AD_GRACE_MS = 5_000;
-const FULL_AD_COOLDOWN_MS = 2_000;
-const STATUS_VIEWS_PER_FULL_AD = 5;
+const REVISIT_AWAY_MS = 30_000;
+const LAUNCH_AD_GRACE_MS = 12_000;
+const FULL_AD_COOLDOWN_MS = 60_000;
+const STATUS_VIEWS_PER_FULL_AD = 6;
 const TAB_ORDER: TabKey[] = ['images', 'videos', 'stickers'];
 
 export default function App() {
@@ -294,11 +292,11 @@ export default function App() {
     []
   );
 
-  // Trigger full-page ad on EVERY 5 statuses viewed (forward swipe, backward swipe, OR opening cards from home!)
+  // Trigger full-page ad naturally every 6 statuses viewed (strictly respecting 60s Play-friendly cooldown)
   const recordStatusView = useCallback(() => {
     statusViewsRef.current += 1;
     if (statusViewsRef.current >= STATUS_VIEWS_PER_FULL_AD) {
-      if (triggerFullPageAd({ bypassLaunchGrace: true, bypassCooldown: true })) {
+      if (triggerFullPageAd()) {
         statusViewsRef.current = 0;
       }
     }
@@ -496,7 +494,7 @@ export default function App() {
       }
       if (isShowingNativeAdRef.current) return;
       hiddenAtRef.current = 0;
-      triggerFullPageAd({ bypassLaunchGrace: true, bypassCooldown: true });
+      triggerFullPageAd({ bypassLaunchGrace: true });
     };
 
     window.__onAppRevisit = (awayMs: number) => {
@@ -512,7 +510,7 @@ export default function App() {
       if (isShowingNativeAdRef.current) return;
       if (Date.now() - appOpenedAtRef.current < LAUNCH_AD_GRACE_MS) return;
       if (awayMs >= REVISIT_AWAY_MS && !showSplash && !showPermissionPrompt) {
-        triggerFullPageAd({ bypassCooldown: true });
+        triggerFullPageAd();
       }
     };
 
@@ -539,7 +537,7 @@ export default function App() {
         if (pendingWebPostShareAdRef.current) {
           pendingWebPostShareAdRef.current = false;
           hiddenAtRef.current = 0;
-          triggerFullPageAd({ bypassLaunchGrace: true, bypassCooldown: true });
+          triggerFullPageAd({ bypassLaunchGrace: true });
           return;
         }
         if (isPickingWebFolderRef.current || isShowingNativeAdRef.current) {
@@ -555,7 +553,7 @@ export default function App() {
             return;
           }
           if (awayMs >= REVISIT_AWAY_MS && !showSplash && !showPermissionPrompt) {
-            triggerFullPageAd({ bypassCooldown: true });
+            triggerFullPageAd();
           }
         }
       }
@@ -570,68 +568,6 @@ export default function App() {
       document.removeEventListener('visibilitychange', handleVisibilityRevisit);
     };
   }, [showSplash, showPermissionPrompt, triggerFullPageAd]);
-
-  // 30-Second Inactivity Full-Page Ad (shows Google AdMob or VidSaver full-page ad when idle for 30s)
-  useEffect(() => {
-    if (showSplash || showPermissionPrompt || showFullPageAd || showExitModal || exitedScreen) return;
-
-    let idleTimer: number | null = null;
-
-    const scheduleIdleAd = () => {
-      if (idleTimer !== null) window.clearTimeout(idleTimer);
-      idleTimer = window.setTimeout(() => {
-        const bridge = typeof window !== 'undefined' ? window.AndroidStatusBridge : undefined;
-        if (
-          isShowingNativeAdRef.current &&
-          bridge &&
-          typeof bridge.isInterstitialShowing === 'function' &&
-          !bridge.isInterstitialShowing()
-        ) {
-          isShowingNativeAdRef.current = false;
-        }
-        if (document.visibilityState !== 'visible' || isShowingNativeAdRef.current) {
-          scheduleIdleAd();
-          return;
-        }
-        // Do not interrupt while user is actively watching a playing video
-        const isVideoActivelyPlaying = Array.from(document.querySelectorAll('video')).some(
-          (v) => !v.paused && !v.ended && v.readyState > 2
-        );
-        if (isVideoActivelyPlaying) {
-          scheduleIdleAd();
-          return;
-        }
-        triggerFullPageAd({ bypassLaunchGrace: true });
-      }, IDLE_FULL_AD_MS);
-    };
-
-    const activityEvents: (keyof WindowEventMap)[] = [
-      'touchstart',
-      'touchmove',
-      'pointerdown',
-      'mousedown',
-      'keydown',
-      'scroll',
-      'wheel',
-      'click',
-    ];
-
-    scheduleIdleAd();
-    for (const evt of activityEvents) {
-      window.addEventListener(evt, scheduleIdleAd, { passive: true });
-    }
-    window.addEventListener('native-ad-closed', scheduleIdleAd);
-    document.addEventListener('visibilitychange', scheduleIdleAd);
-
-    return () => {
-      if (idleTimer !== null) window.clearTimeout(idleTimer);
-      for (const evt of activityEvents) {
-        window.removeEventListener(evt, scheduleIdleAd);
-      }
-      window.removeEventListener('native-ad-closed', scheduleIdleAd);
-      document.removeEventListener('visibilitychange', scheduleIdleAd);
-    };
-  }, [showSplash, showPermissionPrompt, showFullPageAd, showExitModal, exitedScreen, triggerFullPageAd]);
 
   // Keep fresh state snapshot for Android hardware/gesture Back & browser Back
   const backStateRef = useRef({
@@ -1175,12 +1111,22 @@ export default function App() {
       });
     };
 
+    let scrollRaf = 0;
+    const handleWindowScroll = () => {
+      if (scrollRaf) return;
+      scrollRaf = window.requestAnimationFrame(() => {
+        scrollRaf = 0;
+        bridge.onWebScroll?.(Math.round(window.scrollY || 0), window.devicePixelRatio || 1);
+      });
+    };
+
     window.__syncInlineAdSlots = scheduleMeasure;
     scheduleMeasure();
     const settleTimer1 = window.setTimeout(scheduleMeasure, 280);
     const settleTimer2 = window.setTimeout(scheduleMeasure, 950);
     const settleTimer3 = window.setTimeout(scheduleMeasure, 1850);
     window.addEventListener('resize', scheduleMeasure);
+    window.addEventListener('scroll', handleWindowScroll, { passive: true });
 
     let ro: ResizeObserver | null = null;
     if (typeof ResizeObserver !== 'undefined' && pagerTrackRef.current) {
@@ -1191,10 +1137,12 @@ export default function App() {
     return () => {
       delete window.__syncInlineAdSlots;
       if (pendingRaf) window.cancelAnimationFrame(pendingRaf);
+      if (scrollRaf) window.cancelAnimationFrame(scrollRaf);
       window.clearTimeout(settleTimer1);
       window.clearTimeout(settleTimer2);
       window.clearTimeout(settleTimer3);
       window.removeEventListener('resize', scheduleMeasure);
+      window.removeEventListener('scroll', handleWindowScroll);
       ro?.disconnect();
     };
   }, [activeTab, activeChunkCount, activeItems.length, gridCols, showSplash, viewerIndex, nativeInlineVisible]);
@@ -1242,7 +1190,7 @@ export default function App() {
         if (!isNativeApk && status === 'shared') {
           if (document.visibilityState === 'visible') {
             window.setTimeout(() => {
-              triggerFullPageAd({ bypassLaunchGrace: true, bypassCooldown: true });
+              triggerFullPageAd({ bypassLaunchGrace: true });
             }, 300);
           } else {
             pendingWebPostShareAdRef.current = true;
@@ -1272,7 +1220,7 @@ export default function App() {
         if (!isNativeApk && status === 'shared') {
           if (document.visibilityState === 'visible') {
             window.setTimeout(() => {
-              triggerFullPageAd({ bypassLaunchGrace: true, bypassCooldown: true });
+              triggerFullPageAd({ bypassLaunchGrace: true });
             }, 300);
           } else {
             pendingWebPostShareAdRef.current = true;
@@ -1285,27 +1233,21 @@ export default function App() {
     [showToast, triggerFullPageAd]
   );
 
-  const appShareUrl = 'https://status.vidsaver.in';
+  const playStoreUrl = 'https://play.google.com/store/apps/details?id=com.vidsaver.statussaver';
+  const appShareUrl = isNativeApk ? playStoreUrl : 'https://status.vidsaver.in';
   const appShareMessage = `${t.shareAppMessage}\n\n${appShareUrl}`;
 
   const handleShareApp = useCallback(async () => {
     setMenuOpen(false);
 
-    // 1. Inside Android APK: open our sleek Share App dialog so user can directly send the REAL installable APK
-    // (friends install the native Android app with 1-tap automatic .Statuses access!) OR share the website link
+    // 1. Native Android Share Sheet (Google Play Store compliant link sharing)
     const bridge = typeof window !== 'undefined' ? window.AndroidStatusBridge : undefined;
-    if (bridge && typeof bridge.shareAppApk === 'function') {
-      setShowShareAppModal(true);
-      return;
-    }
-
-    // 2. Older APK fallback (link share sheet)
     if (bridge && typeof bridge.shareAppLink === 'function') {
       const launched = bridge.shareAppLink('Status Saver', appShareMessage);
       if (launched) return;
     }
 
-    // 3. Mobile Browser Web Share Sheet
+    // 2. Mobile Browser Web Share Sheet
     if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
       try {
         await navigator.share({
@@ -1445,7 +1387,7 @@ export default function App() {
                         : 'text-white/80 hover:text-white'
                     }`}
                   >
-                    <Icon className={`h-4 w-4 shrink-0 ${active ? 'stroke-[2.3]' : 'stroke-[1.9]'}`} />
+                    <Icon className={`h-[18px] w-[18px] shrink-0 ${active ? 'stroke-[2.3]' : 'stroke-[1.9]'}`} />
                     <span className="leading-[1.5] py-0.5">{label}</span>
                     {active && (
                       <span className="absolute inset-x-1 bottom-0 h-[3px] rounded-t-full bg-white shadow-[0_-1px_8px_rgba(255,255,255,0.75)]" />
@@ -1600,7 +1542,7 @@ export default function App() {
                     }`}
                   >
                     <Icon
-                      className={`h-4 w-4 shrink-0 ${
+                      className={`h-[18px] w-[18px] shrink-0 ${
                         active ? 'stroke-[2.3] drop-shadow-xs' : 'stroke-[1.9]'
                       }`}
                     />
@@ -1832,7 +1774,7 @@ export default function App() {
                                         fallback={fallbackStrip}
                                       />
                                     ) : (
-                                      fallbackStrip
+                                      <div className="h-[60px] w-full bg-white" aria-hidden="true" />
                                     )}
                                   </div>
                                 );
@@ -2004,22 +1946,6 @@ export default function App() {
             </div>
 
             <div className="p-4 grid grid-cols-2 gap-2.5">
-              {/* Inside Android APK: 1-Tap Direct APK File Share so friends install the real Android App directly! */}
-              {typeof window !== 'undefined' && typeof window.AndroidStatusBridge?.shareAppApk === 'function' && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    playActionConfirmSound();
-                    setShowShareAppModal(false);
-                    window.AndroidStatusBridge?.shareAppApk?.('Status Saver', appShareMessage);
-                  }}
-                  className="col-span-2 flex items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-[#EA580C] to-[#F97316] px-4 py-3.5 text-sm font-extrabold text-white shadow-sm hover:brightness-105 active:scale-[0.98] transition-all cursor-pointer"
-                >
-                  <Smartphone className="h-5 w-5 shrink-0" />
-                  <span>Share Android App (APK)</span>
-                </button>
-              )}
-
               <a
                 href={`https://wa.me/?text=${encodeURIComponent(appShareMessage)}`}
                 target="_blank"

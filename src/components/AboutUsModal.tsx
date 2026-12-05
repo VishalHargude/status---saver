@@ -151,6 +151,32 @@ export const AboutUsModal: React.FC<AboutUsModalProps> = ({
               <ExternalLink className="h-3 w-3" />
             </button>
           </div>
+
+          {/* Google Play Store Compliance: Privacy Policy, Terms & Independent Disclaimer */}
+          <div className="pt-2 border-t border-[#F5E6DA] text-center space-y-1.5">
+            <div className="flex items-center justify-center gap-3 text-[11.5px] font-bold text-[#EA580C]">
+              <a
+                href="/privacy-policy.html"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="hover:underline"
+              >
+                Privacy Policy
+              </a>
+              <span className="text-[#D4B5A0]">•</span>
+              <a
+                href="/terms.html"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="hover:underline"
+              >
+                Terms &amp; Conditions
+              </a>
+            </div>
+            <p className="text-[10.5px] leading-relaxed text-[#7A6457]">
+              Independent utility by Bharat Tools. Not affiliated with WhatsApp LLC or Meta. Please get owner permission before saving or reposting media.
+            </p>
+          </div>
         </div>
       </div>
     </div>

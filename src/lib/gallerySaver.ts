@@ -33,7 +33,6 @@ declare global {
         whatsappOnly: boolean
       ) => boolean;
       shareAppLink?: (title: string, text: string) => boolean;
-      shareAppApk?: (title: string, text: string) => boolean;
       openEmailComposer?: (toEmail: string, subject: string, body: string) => boolean;
       hasNativeBannerAd?: () => boolean;
       showInterstitialAd?: () => boolean;
@@ -41,6 +40,7 @@ declare global {
       setBottomBannerSuppressed?: (suppressed: boolean) => void;
       setInlineAdSlots?: (headerHeightCss: number, dpr: number, slotsJson: string) => void;
       setInlineAdsSuppressed?: (suppressed: boolean) => void;
+      onWebScroll?: (scrollYCss: number, dpr: number) => void;
     };
     __nativeAdMobBannerLoaded?: boolean;
     __nativeAdMobInlineLoaded?: boolean;

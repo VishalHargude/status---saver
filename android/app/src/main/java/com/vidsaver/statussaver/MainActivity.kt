@@ -102,6 +102,8 @@ class MainActivity : AppCompatActivity() {
     @Volatile
     private var inlineClipTopPx: Int = 0
     @Volatile
+    private var lastWebScrollPx: Int = 0
+    @Volatile
     private var isInlineAdsSuppressed: Boolean = true
     @Volatile
     private var isMobileAdsInitialized: Boolean = false
@@ -296,6 +298,7 @@ class MainActivity : AppCompatActivity() {
 
         // Native UI-thread scroll sync (<0.05ms, ZERO JS bridge overhead during scrolling!)
         webView.setOnScrollChangeListener { _, _, scrollY, _, _ ->
+            lastWebScrollPx = scrollY
             updateInlineAdPositions(scrollY)
         }
 
@@ -557,9 +560,9 @@ class MainActivity : AppCompatActivity() {
 
         if (leftAt > 0L) {
             val awayMs = System.currentTimeMillis() - leftAt
-            // Revisit Ad ON after 2s away — skipped ONLY during initial 5s app launch
+            // Play-friendly Revisit Ad ONLY after 30s away & 12s post-launch (never interrupts quick notification checks!)
             val sinceLaunchMs = System.currentTimeMillis() - appStartedAtMs
-            if (sinceLaunchMs >= 5_000L && awayMs >= 2_000L && ::webView.isInitialized) {
+            if (sinceLaunchMs >= 12_000L && awayMs >= 30_000L && ::webView.isInitialized) {
                 webView.post {
                     webView.evaluateJavascript(
                         "window.__onAppRevisit && window.__onAppRevisit($awayMs);",
@@ -616,14 +619,16 @@ class MainActivity : AppCompatActivity() {
                 setColor(Color.WHITE)
                 setStroke(strokePx, borderColor)
             }
-            // IMPORTANT: Keep wrapper ALWAYS View.VISIBLE (parked off-screen via translationY = -10000f when unused)
-            // and NEVER set clipToOutline = true or View.INVISIBLE — prevents Android 12-15 AdView surface blanking!
+            // Match the exact proven pattern of adBannerContainer:
+            // Keep wrapper inside the screen bounds at translationY = 0f with View.INVISIBLE until shown!
+            // NEVER park at -10000f during loadAd() because AdMob ActiveView & Android Chromium layers cull offscreen views!
             val wrapper = FrameLayout(this).apply {
                 background = cardBg
                 clipChildren = false
                 clipToPadding = false
-                visibility = View.VISIBLE
-                translationY = -10_000f
+                minimumHeight = bannerHeightPx
+                visibility = View.INVISIBLE
+                translationY = 0f
                 layoutParams = FrameLayout.LayoutParams(
                     FrameLayout.LayoutParams.MATCH_PARENT,
                     bannerHeightPx,
@@ -642,7 +647,7 @@ class MainActivity : AppCompatActivity() {
         if (isFinishing || isDestroyed || !isMobileAdsInitialized) return
         for (i in 0 until INLINE_AD_POOL_SIZE) {
             if (!inlineAdLoaded[i] && !inlineAdLoading[i]) {
-                val delayMs = i * 950L
+                val delayMs = i * 850L
                 if (delayMs == 0L) {
                     loadInlineAdSlot(i, useFallbackUnit = false)
                 } else if (::rootLayout.isInitialized) {
@@ -670,18 +675,17 @@ class MainActivity : AppCompatActivity() {
             }
             try {
                 val density = resources.displayMetrics.density
-                // Always use AdSize.BANNER (320x50 dp) for 2-line inline strips:
-                // 1) ALWAYS fits inside 348x60 dp strip on every Android phone (never rejected for "Not enough space")
-                // 2) Highest Google AdMob global fill rate
+                // Standard 320x50 Banner ALWAYS fits cleanly inside every 60dp 2-line strip on all phones
                 val chosenSize = AdSize.BANNER
                 val requiredH = maxOf(bannerHeightPx, chosenSize.getHeightInPixels(this) + (4 * density).toInt())
+                wrapper.minimumHeight = requiredH
                 val lp = wrapper.layoutParams as? FrameLayout.LayoutParams
                 if (lp != null && lp.height < requiredH) {
                     lp.height = requiredH
                     wrapper.layoutParams = lp
                 }
 
-                // Try dedicated Inline 2-Line Banner ID first; fall back seamlessly to proven live Banner ID if NO_FILL
+                // Try dedicated Inline 2-Line Banner ID first; fall back in 1.5s to proven live Banner ID if NO_FILL
                 val unitId = if (useFallbackUnit) ADMOB_BOTTOM_BANNER_ID else ADMOB_INLINE_BANNER_ID
 
                 inlineAdViews[poolIdx]?.destroy()
@@ -698,6 +702,12 @@ class MainActivity : AppCompatActivity() {
                             notifyWebInlineState(true)
                             requestWebInlineSlotSync()
                             updateInlineAdPositions()
+                            if (::rootLayout.isInitialized) {
+                                rootLayout.postDelayed({
+                                    requestWebInlineSlotSync()
+                                    updateInlineAdPositions()
+                                }, 400L)
+                            }
                         }
 
                         override fun onAdFailedToLoad(adError: LoadAdError) {
@@ -705,12 +715,11 @@ class MainActivity : AppCompatActivity() {
                             if (!inlineAdLoaded[poolIdx]) {
                                 inlineAdRetryCounts[poolIdx] += 1
                                 val retries = inlineAdRetryCounts[poolIdx]
-                                // Immediately alternate to proven live Banner ID on first failure so 2-line ads show right away!
                                 val nextUseFallback = !useFallbackUnit
                                 val retryDelayMs = when {
-                                    retries == 1 -> 2_000L
-                                    retries <= 4 -> 5_000L
-                                    else -> 14_000L
+                                    retries == 1 -> 1_500L
+                                    retries <= 4 -> 4_500L
+                                    else -> 12_000L
                                 }
                                 if (::rootLayout.isInitialized) {
                                     rootLayout.postDelayed({
@@ -791,7 +800,8 @@ class MainActivity : AppCompatActivity() {
             // Update wrapper dimensions ONCE when layout changes (NEVER during scroll!)
             val firstSlot = parsed.firstOrNull()
             if (firstSlot != null) {
-                val targetW = maxOf(1, firstSlot.widthPx.toInt())
+                val minWidthPx = (324 * resources.displayMetrics.density).toInt()
+                val targetW = maxOf(minWidthPx, firstSlot.widthPx.toInt())
                 val targetH = maxOf(bannerHeightPx, firstSlot.heightPx.toInt())
                 val targetLeft = maxOf(0, firstSlot.leftPx.toInt())
                 for (i in 0 until INLINE_AD_POOL_SIZE) {
@@ -810,7 +820,9 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun updateInlineAdPositions(scrollY: Int = if (::webView.isInitialized) webView.scrollY else 0) {
+    private fun updateInlineAdPositions(
+        scrollY: Int = if (::webView.isInitialized && webView.scrollY > 0) webView.scrollY else lastWebScrollPx
+    ) {
         if (!::inlineAdClipContainer.isInitialized) return
         val slots = inlineSlots
         var anyLoaded = false
@@ -823,8 +835,8 @@ class MainActivity : AppCompatActivity() {
         if (isInlineAdsSuppressed || slots.isEmpty() || !anyLoaded) {
             for (i in 0 until INLINE_AD_POOL_SIZE) {
                 val w = inlineAdWrappers[i]
-                if (w != null && w.translationY > -9_000f) {
-                    w.translationY = -10_000f
+                if (w != null && w.visibility != View.INVISIBLE) {
+                    w.visibility = View.INVISIBLE
                 }
             }
             return
@@ -868,21 +880,20 @@ class MainActivity : AppCompatActivity() {
             val wrapper = inlineAdWrappers[chosenPool] ?: continue
             inlineUsedPool[chosenPool] = true
 
-            val wasParked = wrapper.translationY < -9_000f
+            val wasHidden = wrapper.visibility != View.VISIBLE
             wrapper.translationY = screenTop - visibleTop
-            if (wrapper.visibility != View.VISIBLE) {
+            if (wasHidden) {
                 wrapper.visibility = View.VISIBLE
-            }
-            if (wasParked) {
                 inlineAdViews[chosenPool]?.resume()
+                wrapper.invalidate()
             }
         }
 
         for (i in 0 until INLINE_AD_POOL_SIZE) {
             if (!inlineUsedPool[i]) {
                 val w = inlineAdWrappers[i]
-                if (w != null && w.translationY > -9_000f) {
-                    w.translationY = -10_000f
+                if (w != null && w.visibility != View.INVISIBLE) {
+                    w.visibility = View.INVISIBLE
                 }
             }
         }
@@ -2069,61 +2080,6 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    /**
-     * Shares the actual installed Android Status-Saver.apk file directly via WhatsApp / Telegram / Share Sheet
-     * so friends install the real Android app with automatic 1-tap .Statuses folder access!
-     */
-    private fun shareAppApkNatively(title: String, text: String): Boolean {
-        return try {
-            ioExecutor.execute {
-                try {
-                    val srcApk = File(applicationInfo.sourceDir)
-                    if (!srcApk.exists() || !srcApk.canRead()) {
-                        shareAppLinkNatively(title, text)
-                        return@execute
-                    }
-                    val shareDir = File(cacheDir, "shared_statuses").apply { mkdirs() }
-                    val outApk = File(shareDir, "Status-Saver.apk")
-                    if (!outApk.exists() || outApk.length() != srcApk.length()) {
-                        FileInputStream(srcApk).use { input ->
-                            FileOutputStream(outApk).use { output ->
-                                input.copyTo(output, bufferSize = 65536)
-                            }
-                        }
-                    }
-                    val contentUri = FileProvider.getUriForFile(
-                        this,
-                        "$packageName.fileprovider",
-                        outApk
-                    )
-                    val sendIntent = Intent(Intent.ACTION_SEND).apply {
-                        type = "application/vnd.android.package-archive"
-                        putExtra(Intent.EXTRA_STREAM, contentUri)
-                        putExtra(Intent.EXTRA_SUBJECT, title)
-                        putExtra(Intent.EXTRA_TEXT, text)
-                        clipData = ClipData.newUri(contentResolver, "Status Saver App", contentUri)
-                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    }
-                    val chooser = Intent.createChooser(sendIntent, "Share $title App (APK)").apply {
-                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    }
-                    runOnUiThread {
-                        try {
-                            startActivity(chooser)
-                        } catch (_: Exception) {
-                            shareAppLinkNatively(title, text)
-                        }
-                    }
-                } catch (_: Exception) {
-                    shareAppLinkNatively(title, text)
-                }
-            }
-            true
-        } catch (_: Exception) {
-            shareAppLinkNatively(title, text)
-        }
-    }
-
     private fun openEmailIntentFromUri(uri: Uri) {
         val raw = uri.toString()
         val withoutScheme = raw.removePrefix("mailto:")
@@ -2277,12 +2233,6 @@ class MainActivity : AppCompatActivity() {
         }
 
         @JavascriptInterface
-        fun shareAppApk(title: String, text: String): Boolean {
-            if (!isTrustedOriginLoaded) return false
-            return shareAppApkNatively(title.take(80), text.take(400))
-        }
-
-        @JavascriptInterface
         fun openEmailComposer(toEmail: String, subject: String, body: String): Boolean {
             if (!isTrustedOriginLoaded) return false
             return openEmailComposerNatively(toEmail.take(120), subject.take(200), body.take(2000))
@@ -2314,6 +2264,15 @@ class MainActivity : AppCompatActivity() {
             isInlineAdsSuppressed = suppressed
             runOnUiThread { updateInlineAdPositions() }
         }
+
+        @JavascriptInterface
+        fun onWebScroll(scrollYCss: Float, dpr: Float) {
+            if (!isTrustedOriginLoaded) return
+            val scale = if (dpr > 0.5f) dpr else resources.displayMetrics.density
+            val scrollPx = maxOf(0, (scrollYCss * scale).toInt())
+            lastWebScrollPx = scrollPx
+            runOnUiThread { updateInlineAdPositions(scrollPx) }
+        }
     }
 
     companion object {
@@ -2325,6 +2284,6 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_TREE_URI = "wa_tree_uri"
         private const val KEY_LAST_STATUSES_JSON = "wa_last_statuses_json"
         private const val KEY_CACHE_VERSION = "web_cache_ver"
-        private const val CACHE_VERSION = 33
+        private const val CACHE_VERSION = 35
     }
 }

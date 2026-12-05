@@ -11,8 +11,8 @@ android {
         applicationId = "com.vidsaver.statussaver"
         minSdk = 24
         targetSdk = 35
-        versionCode = 34
-        versionName = "1.4.7"
+        versionCode = 36
+        versionName = "1.4.9"
     }
 
     signingConfigs {
