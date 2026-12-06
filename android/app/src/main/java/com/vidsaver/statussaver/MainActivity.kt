@@ -485,7 +485,22 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun pauseWebMediaPlayback() {
+        if (!::webView.isInitialized) return
+        webView.evaluateJavascript(
+            "document.querySelectorAll('video,audio').forEach(function(m){try{m.pause();}catch(e){}});",
+            null
+        )
+        webView.onPause()
+    }
+
+    private fun resumeWebMediaPlayback() {
+        if (!::webView.isInitialized) return
+        webView.onResume()
+    }
+
     override fun onPause() {
+        pauseWebMediaPlayback()
         adView?.pause()
         for (i in 0 until INLINE_AD_POOL_SIZE) {
             inlineAdViews[i]?.pause()
@@ -498,6 +513,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        resumeWebMediaPlayback()
         adView?.resume()
         for (i in 0 until INLINE_AD_POOL_SIZE) {
             inlineAdViews[i]?.resume()
@@ -950,9 +966,12 @@ class MainActivity : AppCompatActivity() {
                 isShowingNativeAd = false
                 return@runOnUiThread
             }
+            // Immediately pause any playing HTML5 video/audio in WebView BEFORE showing AdMob Interstitial!
+            pauseWebMediaPlayback()
             readyAd.fullScreenContentCallback = object : FullScreenContentCallback() {
                 override fun onAdShowedFullScreenContent() {
                     isShowingNativeAd = true
+                    pauseWebMediaPlayback()
                     // Pre-load the NEXT interstitial immediately while user views this one!
                     loadInterstitialAd()
                 }
@@ -960,6 +979,7 @@ class MainActivity : AppCompatActivity() {
                 override fun onAdDismissedFullScreenContent() {
                     isShowingNativeAd = false
                     leftAppAtMs = 0L
+                    resumeWebMediaPlayback()
                     notifyWebInterstitialClosed()
                     loadInterstitialAd()
                 }
@@ -967,6 +987,7 @@ class MainActivity : AppCompatActivity() {
                 override fun onAdFailedToShowFullScreenContent(adError: AdError) {
                     isShowingNativeAd = false
                     leftAppAtMs = 0L
+                    resumeWebMediaPlayback()
                     notifyWebInterstitialFailed()
                     loadInterstitialAd()
                 }
@@ -976,6 +997,7 @@ class MainActivity : AppCompatActivity() {
             } catch (_: Exception) {
                 isShowingNativeAd = false
                 leftAppAtMs = 0L
+                resumeWebMediaPlayback()
                 notifyWebInterstitialFailed()
                 loadInterstitialAd()
             }
@@ -2284,6 +2306,6 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_TREE_URI = "wa_tree_uri"
         private const val KEY_LAST_STATUSES_JSON = "wa_last_statuses_json"
         private const val KEY_CACHE_VERSION = "web_cache_ver"
-        private const val CACHE_VERSION = 35
+        private const val CACHE_VERSION = 36
     }
 }

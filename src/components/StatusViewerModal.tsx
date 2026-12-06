@@ -137,17 +137,41 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
     };
   }, []);
 
-  // Pause/resume active <video> automatically when a full-page ad opens/closes
+  const wasPlayingBeforePauseRef = useRef<boolean>(false);
+
+  // Pause/resume active <video> automatically when ANY full-page ad opens/closes OR app goes to background
   useEffect(() => {
     const vid = videoRef.current;
     if (!vid) return;
     if (isFullPageAdOpen) {
+      wasPlayingBeforePauseRef.current = !vid.paused && !vid.ended;
       vid.pause();
-    } else if (vid.paused) {
+    } else if (wasPlayingBeforePauseRef.current && document.visibilityState === 'visible') {
+      wasPlayingBeforePauseRef.current = false;
       vid.play().catch(() => {
         // Ignore autoplay restriction if user paused manually
       });
     }
+  }, [isFullPageAdOpen]);
+
+  useEffect(() => {
+    const handleVisibility = () => {
+      const vid = videoRef.current;
+      if (!vid) return;
+      if (document.visibilityState === 'hidden') {
+        wasPlayingBeforePauseRef.current = !vid.paused && !vid.ended;
+        vid.pause();
+      } else if (
+        document.visibilityState === 'visible' &&
+        !isFullPageAdOpen &&
+        wasPlayingBeforePauseRef.current
+      ) {
+        wasPlayingBeforePauseRef.current = false;
+        vid.play().catch(() => {});
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => document.removeEventListener('visibilitychange', handleVisibility);
   }, [isFullPageAdOpen]);
 
   const dismissSwipeHint = useCallback(() => {

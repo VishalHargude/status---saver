@@ -184,6 +184,270 @@
   will-change: transform, opacity;
 }
 
+/* Flagship 4-Layer 3D Drop + Overlapping Spring Splash Assembly (100% GPU compositor transform/opacity) */
+.splash-stage-3d {
+  perspective: 900px;
+  transform-style: preserve-3d;
+}
+
+@keyframes splashAuraBreathe {
+  0% {
+    opacity: 0.45;
+    transform: translate3d(0, 0, 0) scale(0.86);
+  }
+  50% {
+    opacity: 0.92;
+    transform: translate3d(0, 0, 0) scale(1.06);
+  }
+  100% {
+    opacity: 0.72;
+    transform: translate3d(0, 0, 0) scale(0.98);
+  }
+}
+
+@keyframes splashGroundShadow {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 0, 0) scaleX(0.42) scaleY(0.5);
+  }
+  45% {
+    opacity: 0.72;
+    transform: translate3d(0, 0, 0) scaleX(1.06) scaleY(1.04);
+  }
+  72% {
+    opacity: 0.62;
+    transform: translate3d(0, 0, 0) scaleX(0.96) scaleY(0.96);
+  }
+  100% {
+    opacity: 0.68;
+    transform: translate3d(0, 0, 0) scaleX(1) scaleY(1);
+  }
+}
+
+@keyframes logoBaseDrop3D {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, -96px, 0) scale(1.88) rotateX(18deg);
+  }
+  56% {
+    opacity: 1;
+    transform: translate3d(0, 4px, 0) scale(0.965) rotateX(-2.5deg);
+  }
+  78% {
+    opacity: 1;
+    transform: translate3d(0, -1.5px, 0) scale(1.015) rotateX(0.8deg);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1) rotateX(0deg);
+  }
+}
+
+@keyframes logoRingSwoop3D {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, -108px, 0) scale(2.05) rotate(-24deg);
+  }
+  56% {
+    opacity: 1;
+    transform: translate3d(0, 4px, 0) scale(0.97) rotate(2.6deg);
+  }
+  78% {
+    opacity: 1;
+    transform: translate3d(0, -1.5px, 0) scale(1.015) rotate(-0.8deg);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1) rotate(0deg);
+  }
+}
+
+@keyframes logoBubbleDrop3D {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, -94px, 0) scale3d(1.9, 1.9, 1);
+  }
+  54% {
+    opacity: 1;
+    transform: translate3d(0, 4px, 0) scale3d(1.035, 0.962, 1);
+  }
+  76% {
+    opacity: 1;
+    transform: translate3d(0, -2px, 0) scale3d(0.99, 1.012, 1);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale3d(1, 1, 1);
+  }
+}
+
+@keyframes logoArrowLock3D {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, -90px, 0) scale(1.88);
+  }
+  56% {
+    opacity: 1;
+    transform: translate3d(0, 3.5px, 0) scale(0.968);
+  }
+  78% {
+    opacity: 1;
+    transform: translate3d(0, -1.5px, 0) scale(1.014);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes logoAssemblePulse {
+  0% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  42% {
+    transform: translate3d(0, -2px, 0) scale(1.048);
+  }
+  100% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes logoHaloExpand {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 0, 0) scale(0.76);
+  }
+  26% {
+    opacity: 0.56;
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(0, 0, 0) scale(1.62);
+  }
+}
+
+@keyframes logoSheenSweep {
+  0% {
+    opacity: 0;
+    transform: translate3d(-145%, 0, 0) skewX(-24deg);
+  }
+  24% {
+    opacity: 0.72;
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(230%, 0, 0) skewX(-24deg);
+  }
+}
+
+@keyframes splashTextRise {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 14px, 0) scale(1.04);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes splashHairlineTrack {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes splashHairlineFill {
+  0% {
+    transform: scaleX(0);
+  }
+  100% {
+    transform: scaleX(1);
+  }
+}
+
+.splash-aura-glow {
+  animation: splashAuraBreathe 2800ms cubic-bezier(0.37, 0, 0.63, 1) both;
+  will-change: transform, opacity;
+  backface-visibility: hidden;
+}
+
+.splash-ground-shadow {
+  animation: splashGroundShadow 700ms cubic-bezier(0.22, 1, 0.36, 1) 80ms both;
+  will-change: transform, opacity;
+  backface-visibility: hidden;
+}
+
+.splash-layer-1 {
+  animation: logoBaseDrop3D 520ms cubic-bezier(0.22, 1, 0.36, 1) 80ms both;
+  will-change: transform, opacity;
+  backface-visibility: hidden;
+}
+
+.splash-layer-2 {
+  animation: logoRingSwoop3D 520ms cubic-bezier(0.22, 1, 0.36, 1) 280ms both;
+  will-change: transform, opacity;
+  backface-visibility: hidden;
+}
+
+.splash-layer-3 {
+  animation: logoBubbleDrop3D 520ms cubic-bezier(0.22, 1, 0.36, 1) 480ms both;
+  will-change: transform, opacity;
+  backface-visibility: hidden;
+}
+
+.splash-layer-4 {
+  animation: logoArrowLock3D 520ms cubic-bezier(0.22, 1, 0.36, 1) 680ms both;
+  will-change: transform, opacity;
+  backface-visibility: hidden;
+}
+
+.splash-logo-lock {
+  animation: logoAssemblePulse 460ms cubic-bezier(0.22, 1, 0.36, 1) 1180ms both;
+  will-change: transform;
+  backface-visibility: hidden;
+}
+
+.splash-halo-ring {
+  animation: logoHaloExpand 760ms cubic-bezier(0.16, 1, 0.3, 1) 1180ms both;
+  will-change: transform, opacity;
+  backface-visibility: hidden;
+}
+
+.splash-logo-sheen {
+  animation: logoSheenSweep 640ms cubic-bezier(0.22, 1, 0.36, 1) 1260ms both;
+  will-change: transform, opacity;
+  backface-visibility: hidden;
+}
+
+.splash-title-in {
+  animation: splashTextRise 480ms cubic-bezier(0.16, 1, 0.3, 1) 1050ms both;
+  will-change: transform, opacity;
+  backface-visibility: hidden;
+}
+
+.splash-sub-in {
+  animation: splashTextRise 460ms cubic-bezier(0.16, 1, 0.3, 1) 1210ms both;
+  will-change: transform, opacity;
+  backface-visibility: hidden;
+}
+
+.splash-hairline-track {
+  animation: splashHairlineTrack 380ms cubic-bezier(0.16, 1, 0.3, 1) 1320ms both;
+  will-change: transform, opacity;
+}
+
+.splash-hairline-fill {
+  transform-origin: left center;
+  animation: splashHairlineFill 1420ms cubic-bezier(0.22, 1, 0.36, 1) 1260ms both;
+  will-change: transform;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;

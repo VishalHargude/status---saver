@@ -131,6 +131,7 @@ export default function App() {
   const [showShareAppModal, setShowShareAppModal] = useState(false);
   const [showExitModal, setShowExitModal] = useState(false);
   const [showFullPageAd, setShowFullPageAd] = useState(false);
+  const [isNativeAdOpen, setIsNativeAdOpen] = useState(false);
   const [exitedScreen, setExitedScreen] = useState(false);
   const [adSeed, setAdSeed] = useState<number>(0);
   const [nativeBannerVisible, setNativeBannerVisible] = useState<boolean>(() => {
@@ -277,10 +278,22 @@ export default function App() {
       lastFullAdAtRef.current = now;
       setAdSeed((prev) => prev + 1);
 
+      // Immediately silence & pause any playing status video/audio BEFORE the ad appears (zero background sound!)
+      if (typeof document !== 'undefined') {
+        document.querySelectorAll<HTMLMediaElement>('video, audio').forEach((media) => {
+          try {
+            media.pause();
+          } catch {
+            // ignore
+          }
+        });
+      }
+
       // Show real native Google AdMob Interstitial Ad in Android APK when preloaded & ready
       if (bridge && typeof bridge.showInterstitialAd === 'function') {
         if (bridge.showInterstitialAd()) {
           isShowingNativeAdRef.current = true;
+          setIsNativeAdOpen(true);
           hiddenAtRef.current = 0;
           return true;
         }
@@ -469,6 +482,7 @@ export default function App() {
   useEffect(() => {
     window.__onNativeInterstitialClosed = () => {
       isShowingNativeAdRef.current = false;
+      setIsNativeAdOpen(false);
       hiddenAtRef.current = 0;
       lastFullAdAtRef.current = Date.now();
       window.dispatchEvent(new Event('native-ad-closed'));
@@ -477,6 +491,7 @@ export default function App() {
     // If native AdMob interstitial fails to display, seamlessly open web full-page ad so NO ad is ever lost
     window.__onNativeInterstitialFailed = () => {
       isShowingNativeAdRef.current = false;
+      setIsNativeAdOpen(false);
       hiddenAtRef.current = 0;
       setShowFullPageAd(true);
     };
@@ -491,6 +506,7 @@ export default function App() {
         !bridge.isInterstitialShowing()
       ) {
         isShowingNativeAdRef.current = false;
+        setIsNativeAdOpen(false);
       }
       if (isShowingNativeAdRef.current) return;
       hiddenAtRef.current = 0;
@@ -506,6 +522,7 @@ export default function App() {
         !bridge.isInterstitialShowing()
       ) {
         isShowingNativeAdRef.current = false;
+        setIsNativeAdOpen(false);
       }
       if (isShowingNativeAdRef.current) return;
       if (Date.now() - appOpenedAtRef.current < LAUNCH_AD_GRACE_MS) return;
@@ -515,6 +532,16 @@ export default function App() {
     };
 
     const handleVisibilityRevisit = () => {
+      if (document.visibilityState === 'hidden') {
+        document.querySelectorAll<HTMLMediaElement>('video, audio').forEach((media) => {
+          try {
+            media.pause();
+          } catch {
+            // ignore
+          }
+        });
+      }
+
       // Inside Native Android APK, MainActivity.onResume handles revisit & post-share strictly via native callbacks
       // so closing a native AdMob Interstitial NEVER triggers a second 5s fallback ad!
       if (typeof window !== 'undefined' && window.AndroidStatusBridge) {
@@ -522,6 +549,7 @@ export default function App() {
           hiddenAtRef.current = 0;
           if (isShowingNativeAdRef.current) {
             isShowingNativeAdRef.current = false;
+            setIsNativeAdOpen(false);
             lastFullAdAtRef.current = Date.now();
             window.dispatchEvent(new Event('native-ad-closed'));
           }
@@ -1425,24 +1453,24 @@ export default function App() {
                   }}
                   aria-label={t.moreOptions}
                   aria-expanded={menuOpen}
-                  className={`flex h-8 w-8 sm:h-9 sm:w-9 items-center justify-center rounded-full bg-white text-[#1C1410] shadow-sm ring-1 ring-black/5 hover:bg-[#FFF7ED] active:scale-90 transition-all duration-200 ease-[cubic-bezier(0.34,1.56,0.64,1)] cursor-pointer ${
+                  className={`flex h-8 w-8 sm:h-9 sm:w-9 items-center justify-center rounded-full bg-white text-[#C2410C] shadow-sm ring-1 ring-black/5 hover:bg-[#FFF7ED] active:scale-90 transition-all duration-200 ease-[cubic-bezier(0.34,1.56,0.64,1)] cursor-pointer ${
                     menuOpen ? 'scale-105 ring-2 ring-white/70 shadow-md' : 'scale-100'
                   }`}
                 >
                   {/* Sleek Animated 3 Horizontal Lines smoothly morphing into centered X */}
                   <span className="relative flex h-[11px] w-[14px] flex-col items-center justify-between" aria-hidden="true">
                     <span
-                      className={`block h-[2px] w-full rounded-full bg-[#1C1410] transition-transform duration-300 ease-[cubic-bezier(0.34,1.56,0.64,1)] origin-center ${
+                      className={`block h-[2px] w-full rounded-full bg-[#C2410C] transition-transform duration-300 ease-[cubic-bezier(0.34,1.56,0.64,1)] origin-center ${
                         menuOpen ? 'translate-y-[4.5px] rotate-45' : ''
                       }`}
                     />
                     <span
-                      className={`block h-[2px] w-full rounded-full bg-[#1C1410] transition-all duration-200 ease-out ${
+                      className={`block h-[2px] w-full rounded-full bg-[#C2410C] transition-all duration-200 ease-out ${
                         menuOpen ? 'opacity-0 scale-x-0' : 'opacity-100 scale-x-100'
                       }`}
                     />
                     <span
-                      className={`block h-[2px] w-full rounded-full bg-[#1C1410] transition-transform duration-300 ease-[cubic-bezier(0.34,1.56,0.64,1)] origin-center ${
+                      className={`block h-[2px] w-full rounded-full bg-[#C2410C] transition-transform duration-300 ease-[cubic-bezier(0.34,1.56,0.64,1)] origin-center ${
                         menuOpen ? '-translate-y-[4.5px] -rotate-45' : ''
                       }`}
                     />
@@ -2025,7 +2053,7 @@ export default function App() {
           adSeed={adSeed}
           savedIds={savedIdSet}
           savingId={savingId}
-          isFullPageAdOpen={showFullPageAd}
+          isFullPageAdOpen={showFullPageAd || isNativeAdOpen}
           nativeBannerVisible={nativeBannerVisible}
           onClose={() => {
             setViewerIndex(null);
