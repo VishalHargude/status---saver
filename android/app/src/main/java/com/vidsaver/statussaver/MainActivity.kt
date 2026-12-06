@@ -251,6 +251,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         webView = WebView(this).apply {
+            setBackgroundColor(saffronColor)
             overScrollMode = View.OVER_SCROLL_NEVER
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
@@ -2306,6 +2307,6 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_TREE_URI = "wa_tree_uri"
         private const val KEY_LAST_STATUSES_JSON = "wa_last_statuses_json"
         private const val KEY_CACHE_VERSION = "web_cache_ver"
-        private const val CACHE_VERSION = 36
+        private const val CACHE_VERSION = 37
     }
 }

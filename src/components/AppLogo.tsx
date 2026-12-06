@@ -3,11 +3,13 @@ import React from 'react';
 interface AppLogoProps {
   size?: 'sm' | 'md' | 'lg';
   variant?: 'on-saffron' | 'on-light';
+  animated?: boolean;
 }
 
 export const AppLogo: React.FC<AppLogoProps> = ({
   size = 'sm',
   variant = 'on-saffron',
+  animated = true,
 }) => {
   const dimensions =
     size === 'lg'
@@ -22,14 +24,27 @@ export const AppLogo: React.FC<AppLogoProps> = ({
       : 'ring-1 ring-[#EA580C]/25 shadow-xs';
 
   return (
-    <img
-      src="/status-saver-logo.png"
-      alt="Status Saver"
-      width={512}
-      height={512}
-      decoding="async"
-      draggable={false}
-      className={`${dimensions} ${frameClass} shrink-0 object-cover select-none`}
-    />
+    <span
+      className={`relative inline-flex ${dimensions} ${frameClass} ${
+        animated ? 'app-logo-alive' : ''
+      } shrink-0 overflow-hidden select-none transition-transform duration-200 active:scale-90`}
+    >
+      <img
+        src="/status-saver-logo.png"
+        alt="Status Saver"
+        width={512}
+        height={512}
+        decoding="async"
+        draggable={false}
+        referrerPolicy="no-referrer"
+        className="h-full w-full object-cover"
+      />
+      {animated && (
+        <span
+          aria-hidden="true"
+          className="app-logo-sheen pointer-events-none absolute inset-y-0 left-0 w-[55%] bg-gradient-to-r from-transparent via-white/55 to-transparent"
+        />
+      )}
+    </span>
   );
 };

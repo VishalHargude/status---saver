@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.StatusSaver" parent="Theme.MaterialComponents.Light.NoActionBar">
+        <item name="colorPrimary">@color/saffron_primary</item>
+        <item name="colorPrimaryVariant">@color/saffron_dark</item>
+        <item name="colorOnPrimary">@color/white</item>
+        <item name="android:statusBarColor">@color/saffron_primary</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:navigationBarColor">@color/white</item>
+        <item name="android:windowBackground">@color/saffron_primary</item>
+        <!-- Hide Android 12+ default static center icon so our custom 4-layer animation plays cleanly first -->
+        <item name="android:windowSplashScreenBackground">@color/saffron_primary</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/splash_transparent_icon</item>
+        <item name="android:windowSplashScreenAnimationDuration">0</item>
+    </style>
+</resources>
