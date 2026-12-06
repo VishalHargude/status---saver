@@ -85,7 +85,7 @@ export const LaunchSplash: React.FC<LaunchSplashProps> = ({ onComplete }) => {
             className="splash-halo-ring pointer-events-none absolute h-[132px] w-[132px] sm:h-[144px] sm:w-[144px] rounded-[34px] border-2 border-[#FFF3E0]/75"
           />
 
-          {/* Dedicated GPU-only soft ground shadow (avoids expensive animated SVG drop-shadow filters) */}
+          {/* Dedicated GPU-only soft ground shadow */}
           <div
             aria-hidden="true"
             className="splash-ground-shadow pointer-events-none absolute -bottom-3.5 h-6 w-[104px] sm:w-[114px] rounded-full bg-[#5C1600]/45 blur-md"
@@ -134,7 +134,6 @@ export const LaunchSplash: React.FC<LaunchSplashProps> = ({ onComplete }) => {
                     <stop offset="100%" stopColor="#B83300" />
                   </linearGradient>
                 </defs>
-                {/* Soft offset base shadow drawn cleanly in SVG geometry (zero filter cost) */}
                 <g
                   fill="none"
                   stroke="#7A1D00"
@@ -183,7 +182,6 @@ export const LaunchSplash: React.FC<LaunchSplashProps> = ({ onComplete }) => {
                     <stop offset="100%" stopColor="#D7DFEB" />
                   </radialGradient>
                 </defs>
-                {/* Clean geometric ambient under-shadow */}
                 <path
                   d="M 100 42 C 132 42 158 67.5 158 99.5 C 158 131.5 132 157 100 157 C 89.2 157 79.2 154.2 70.6 149.3 L 48.2 157.5 C 45.2 158.6 42.4 155.8 43.5 152.8 L 51.4 130.8 C 45.5 121.8 42 111.1 42 99.5 C 42 67.5 68 42 100 42 Z"
                   fill="#7A1D00"
@@ -194,7 +192,6 @@ export const LaunchSplash: React.FC<LaunchSplashProps> = ({ onComplete }) => {
                   d="M 100 42 C 132 42 158 67.5 158 99.5 C 158 131.5 132 157 100 157 C 89.2 157 79.2 154.2 70.6 149.3 L 48.2 157.5 C 45.2 158.6 42.4 155.8 43.5 152.8 L 51.4 130.8 C 45.5 121.8 42 111.1 42 99.5 C 42 67.5 68 42 100 42 Z"
                   fill="url(#ssBubbleGrad)"
                 />
-                {/* Soft curved white top gloss highlight */}
                 <ellipse cx="90" cy="60" rx="28" ry="11" fill="#FFFFFF" opacity="0.8" />
               </svg>
             </div>
@@ -209,7 +206,6 @@ export const LaunchSplash: React.FC<LaunchSplashProps> = ({ onComplete }) => {
                     <stop offset="100%" stopColor="#C73B04" />
                   </linearGradient>
                 </defs>
-                {/* Soft geometric depth offset beneath arrow + tray */}
                 <g opacity="0.2" transform="translate(0, 2.5)">
                   <path
                     d="M 96.5 65.5 L 103.5 65.5 C 105.7 65.5 107.2 67 107.2 69.2 L 107.2 91.5 L 115.2 91.5 C 118.4 91.5 119.9 95.3 117.6 97.6 L 102.7 112.9 C 101.2 114.4 98.8 114.4 97.3 112.9 L 82.4 97.6 C 80.1 95.3 81.6 91.5 84.8 91.5 L 92.8 91.5 L 92.8 69.2 C 92.8 67 94.3 65.5 96.5 65.5 Z"
@@ -225,7 +221,6 @@ export const LaunchSplash: React.FC<LaunchSplashProps> = ({ onComplete }) => {
                   />
                 </g>
 
-                {/* Solid filled chunky downward arrow */}
                 <path
                   d="M 96.5 65.5 L 103.5 65.5 C 105.7 65.5 107.2 67 107.2 69.2 L 107.2 91.5 L 115.2 91.5 C 118.4 91.5 119.9 95.3 117.6 97.6 L 102.7 112.9 C 101.2 114.4 98.8 114.4 97.3 112.9 L 82.4 97.6 C 80.1 95.3 81.6 91.5 84.8 91.5 L 92.8 91.5 L 92.8 69.2 C 92.8 67 94.3 65.5 96.5 65.5 Z"
                   fill="url(#ssArrowFill)"
@@ -233,10 +228,8 @@ export const LaunchSplash: React.FC<LaunchSplashProps> = ({ onComplete }) => {
                   strokeWidth="1.2"
                   strokeLinejoin="round"
                 />
-                {/* Top bevel highlight on arrow shaft */}
                 <rect x="95.2" y="67.2" width="9.6" height="2.6" rx="1.3" fill="#FFD6A5" opacity="0.55" />
 
-                {/* Thick rounded U-shaped download tray */}
                 <path
                   d="M 73.5 115 L 73.5 121.2 C 73.5 124.8 76.4 127.5 80 127.5 L 120 127.5 C 123.6 127.5 126.5 124.8 126.5 121.2 L 126.5 115"
                   fill="none"
