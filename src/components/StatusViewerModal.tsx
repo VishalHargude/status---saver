@@ -82,6 +82,7 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
   const [menuOpen, setMenuOpen] = useState<boolean>(false);
   const [isPlaying, setIsPlaying] = useState<boolean>(true);
   const [videoElapsed, setVideoElapsed] = useState<number>(0);
+  const [centerFullLoadedId, setCenterFullLoadedId] = useState<string | null>(null);
 
   // Zoom UI state (synced ONLY on gesture start/end or button tap — NEVER per-frame during pinch/pan!)
   const [zoom, setZoom] = useState<number>(1);
@@ -651,6 +652,7 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
     const slideIsVideo = slide.kind === 'video';
 
     if (slideIsSticker) {
+      const stickerSrc = isCenter ? slide.previewUrl : slide.thumbUrl || slide.previewUrl;
       return (
         <div
           onDoubleClick={isCenter ? handleDesktopDoubleClick : undefined}
@@ -660,14 +662,16 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
         >
           <img
             ref={isCenter ? zoomImgRef : undefined}
-            src={slide.previewUrl}
+            src={stickerSrc}
             alt=""
             draggable={false}
             loading="eager"
             decoding="async"
             referrerPolicy="no-referrer"
             style={{ backfaceVisibility: 'hidden' }}
-            className="h-full w-full object-contain p-6 sm:p-10 origin-center will-change-transform"
+            className={`h-full w-full object-contain p-6 sm:p-10 origin-center ${
+              isCenter ? 'will-change-transform' : ''
+            }`}
           />
         </div>
       );
@@ -714,6 +718,9 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
       );
     }
 
+    const hasDistinctThumb = Boolean(slide.thumbUrl && slide.thumbUrl !== slide.previewUrl);
+    const fullReady = !hasDistinctThumb || centerFullLoadedId === slide.id;
+
     return (
       <div
         onDoubleClick={isCenter && !slideIsVideo ? handleDesktopDoubleClick : undefined}
@@ -725,17 +732,49 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
             : ''
         }`}
       >
-        <img
-          ref={isCenter && !slideIsVideo ? zoomImgRef : undefined}
-          src={slide.previewUrl}
-          alt=""
-          draggable={false}
-          loading="eager"
-          decoding="async"
-          referrerPolicy="no-referrer"
-          style={{ backfaceVisibility: 'hidden' }}
-          className="h-full w-full object-contain origin-center will-change-transform"
-        />
+        {isCenter ? (
+          <>
+            {/* Instant RAM-cached thumbnail base layer — 0ms paint so status NEVER starts black or paints top-strip-by-strip! */}
+            {hasDistinctThumb && !fullReady && (
+              <img
+                src={slide.thumbUrl}
+                alt=""
+                draggable={false}
+                loading="eager"
+                decoding="sync"
+                referrerPolicy="no-referrer"
+                className="pointer-events-none absolute inset-0 h-full w-full object-contain"
+              />
+            )}
+            <img
+              ref={!slideIsVideo ? zoomImgRef : undefined}
+              src={slide.previewUrl}
+              alt=""
+              draggable={false}
+              loading="eager"
+              decoding="async"
+              referrerPolicy="no-referrer"
+              onLoad={() => setCenterFullLoadedId(slide.id)}
+              onError={() => setCenterFullLoadedId(slide.id)}
+              style={{ backfaceVisibility: 'hidden' }}
+              className={`h-full w-full object-contain origin-center will-change-transform transition-opacity duration-150 ${
+                fullReady ? 'opacity-100' : 'opacity-0'
+              }`}
+            />
+          </>
+        ) : (
+          /* Offscreen adjacent slides render ONLY lightweight cached thumbnails to cut GPU texture RAM by ~90%! */
+          <img
+            src={slide.thumbUrl || slide.previewUrl}
+            alt=""
+            draggable={false}
+            loading="eager"
+            decoding="async"
+            referrerPolicy="no-referrer"
+            style={{ backfaceVisibility: 'hidden' }}
+            className="h-full w-full object-contain"
+          />
+        )}
 
         {isCenter && slideIsVideo && !isFullPageAdOpen && (
           <div

@@ -54,17 +54,30 @@ export const AdSenseSlot: React.FC<AdSenseSlotProps> = ({
       setInView(true);
       return;
     }
+    let dwellTimer: number | null = null;
     const io = new IntersectionObserver(
       (entries) => {
-        if (entries.some((e) => e.isIntersecting)) {
-          setInView(true);
-          io.disconnect();
+        const visible = entries.some((e) => e.isIntersecting);
+        if (visible) {
+          if (dwellTimer === null) {
+            dwellTimer = window.setTimeout(() => {
+              dwellTimer = null;
+              setInView(true);
+              io.disconnect();
+            }, 180);
+          }
+        } else if (dwellTimer !== null) {
+          window.clearTimeout(dwellTimer);
+          dwellTimer = null;
         }
       },
-      { rootMargin: '200px 0px' }
+      { rootMargin: '120px 0px' }
     );
     io.observe(node);
-    return () => io.disconnect();
+    return () => {
+      if (dwellTimer !== null) window.clearTimeout(dwellTimer);
+      io.disconnect();
+    };
   }, [hasPublisher, hasExplicitSlot]);
 
   useEffect(() => {

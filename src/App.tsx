@@ -416,11 +416,16 @@ export default function App() {
         setShowPermissionPrompt(false);
       }
     })();
-    ensureAdSenseScriptLoaded();
     return () => {
       active = false;
     };
   }, [syncRealtimeStatuses]);
+
+  // Load Google AdSense script right after the 3s launch splash settles (0ms splash impact, full hybrid ad fill!)
+  useEffect(() => {
+    if (showSplash) return;
+    ensureAdSenseScriptLoaded();
+  }, [showSplash]);
 
   // Real-time background listener: syncs on WhatsApp return & native push event (zero redundant scans!)
   useEffect(() => {
@@ -432,7 +437,7 @@ export default function App() {
     };
 
     const handleNativePush = (event: Event) => {
-      const custom = event as CustomEvent<NativeWhatsAppStatusPayload[]>;
+      const custom = event as CustomEvent<NativeWhatsAppStatusPayload[] | undefined>;
       isPickingWebFolderRef.current = false;
       hiddenAtRef.current = 0;
       setHasPermission(true);
@@ -440,7 +445,12 @@ export default function App() {
       if (Array.isArray(custom.detail)) {
         applyLiveStatuses(normalizeNativeStatuses(custom.detail));
       } else {
-        void syncRealtimeStatuses(waFolderHandle, false);
+        const latestNative = readNativeAndroidStatuses();
+        if (latestNative !== null) {
+          applyLiveStatuses(latestNative);
+        } else {
+          void syncRealtimeStatuses(waFolderHandle, false);
+        }
       }
     };
 
@@ -1112,9 +1122,37 @@ export default function App() {
     };
   }, [itemsByTab, gridCols]);
 
+  // Progressive chunked rendering so 100+ statuses NEVER overload WebView memory or cause scroll ANR
+  const [visibleChunks, setVisibleChunks] = useState<number>(6);
+  const loadMoreSentinelRef = useRef<HTMLDivElement | null>(null);
+  const totalActiveChunks = chunksByTab[activeTab].length;
+
+  useEffect(() => {
+    setVisibleChunks(6);
+  }, [activeTab]);
+
+  useEffect(() => {
+    if (visibleChunks >= totalActiveChunks) return;
+    const node = loadMoreSentinelRef.current;
+    if (!node || typeof IntersectionObserver === 'undefined') {
+      setVisibleChunks(totalActiveChunks);
+      return;
+    }
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          setVisibleChunks((prev) => Math.min(totalActiveChunks, prev + 6));
+        }
+      },
+      { rootMargin: '650px 0px' }
+    );
+    io.observe(node);
+    return () => io.disconnect();
+  }, [visibleChunks, totalActiveChunks, activeTab, galleryMounted]);
+
   // Sync exact document-space positions of 2-line inline ad strips to Android APK ONCE on layout change
-  // (ZERO JS bridge calls during vertical scrolling — native UI thread tracks WebView.scrollY at 60/120fps!)
-  const activeChunkCount = chunksByTab[activeTab].length;
+  // (ZERO JS bridge calls during vertical scrolling — native WebView.setOnScrollChangeListener tracks scrollY natively at 60/120fps!)
+  const renderedChunkCount = Math.min(visibleChunks, totalActiveChunks);
   useEffect(() => {
     const bridge = typeof window !== 'undefined' ? window.AndroidStatusBridge : undefined;
     if (!bridge || typeof bridge.setInlineAdSlots !== 'function') return;
@@ -1142,31 +1180,35 @@ export default function App() {
       );
     };
 
+    let debounceTimer = 0;
     let pendingRaf = 0;
     const scheduleMeasure = () => {
-      if (pendingRaf) return;
-      pendingRaf = window.requestAnimationFrame(() => {
-        pendingRaf = 0;
-        measureAndSync();
-      });
+      if (debounceTimer) window.clearTimeout(debounceTimer);
+      debounceTimer = window.setTimeout(() => {
+        debounceTimer = 0;
+        if (pendingRaf) return;
+        pendingRaf = window.requestAnimationFrame(() => {
+          pendingRaf = 0;
+          measureAndSync();
+        });
+      }, 140);
     };
 
-    let scrollRaf = 0;
-    const handleWindowScroll = () => {
-      if (scrollRaf) return;
-      scrollRaf = window.requestAnimationFrame(() => {
-        scrollRaf = 0;
+    let scrollSettleTimer = 0;
+    const handleScrollSettle = () => {
+      if (scrollSettleTimer) window.clearTimeout(scrollSettleTimer);
+      scrollSettleTimer = window.setTimeout(() => {
+        scrollSettleTimer = 0;
         bridge.onWebScroll?.(Math.round(window.scrollY || 0), window.devicePixelRatio || 1);
-      });
+      }, 120);
     };
 
     window.__syncInlineAdSlots = scheduleMeasure;
     scheduleMeasure();
-    const settleTimer1 = window.setTimeout(scheduleMeasure, 280);
-    const settleTimer2 = window.setTimeout(scheduleMeasure, 950);
-    const settleTimer3 = window.setTimeout(scheduleMeasure, 1850);
+    const settleTimer1 = window.setTimeout(measureAndSync, 320);
+    const settleTimer2 = window.setTimeout(measureAndSync, 1100);
     window.addEventListener('resize', scheduleMeasure);
-    window.addEventListener('scroll', handleWindowScroll, { passive: true });
+    window.addEventListener('scroll', handleScrollSettle, { passive: true });
 
     let ro: ResizeObserver | null = null;
     if (typeof ResizeObserver !== 'undefined' && pagerTrackRef.current) {
@@ -1176,16 +1218,16 @@ export default function App() {
 
     return () => {
       delete window.__syncInlineAdSlots;
+      if (debounceTimer) window.clearTimeout(debounceTimer);
       if (pendingRaf) window.cancelAnimationFrame(pendingRaf);
-      if (scrollRaf) window.cancelAnimationFrame(scrollRaf);
+      if (scrollSettleTimer) window.clearTimeout(scrollSettleTimer);
       window.clearTimeout(settleTimer1);
       window.clearTimeout(settleTimer2);
-      window.clearTimeout(settleTimer3);
       window.removeEventListener('resize', scheduleMeasure);
-      window.removeEventListener('scroll', handleWindowScroll);
+      window.removeEventListener('scroll', handleScrollSettle);
       ro?.disconnect();
     };
-  }, [activeTab, activeChunkCount, activeItems.length, gridCols, showSplash, viewerIndex, nativeInlineVisible]);
+  }, [activeTab, galleryMounted, renderedChunkCount, activeItems.length, gridCols, showSplash, viewerIndex, nativeInlineVisible]);
 
   const handleSaveToGallery = useCallback(
     async (item: StatusItem) => {
@@ -1745,14 +1787,20 @@ export default function App() {
                       )
                     ) : (
                       <div className="space-y-2">
-                        {tabChunks.map((chunk, chunkIdx) => {
+                        {tabChunks.slice(0, visibleChunks).map((chunk, chunkIdx) => {
                           const showInlineAd =
                             chunk.items.length >= 2 || chunkIdx < tabChunks.length - 1;
                           const inlineAd = getAdCreative(chunkIdx + 1);
 
                           return (
                             <React.Fragment key={`${tabKey}_chunk_${chunkIdx}`}>
-                              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-1.5 sm:gap-2">
+                              <div
+                                style={{
+                                  contentVisibility: 'auto',
+                                  containIntrinsicSize: 'auto 340px',
+                                }}
+                                className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-1.5 sm:gap-2"
+                              >
                                 {chunk.items.map((item) => (
                                   <StatusCard
                                     key={item.id}
@@ -1798,9 +1846,9 @@ export default function App() {
                                     </span>
                                   </a>
                                 );
-                                // Native 60fps Google AdMob inline banners overlay [data-inline-ad-slot] in Android APK once loaded;
-                                // until then (and on Web/PWA), lazy IntersectionObserver Google AdSense slots fill every 2-line strip!
-                                const useLiveAdSlot = !nativeInlineVisible;
+                                // Native Google AdMob overlays [data-inline-ad-slot] once loaded; until then (and on Web),
+                                // dwell-debounced AdSenseSlot fills live Google ads with zero fast-scroll ANR!
+                                const useLiveAdSlot = !showSplash && !nativeInlineVisible;
                                 return (
                                   <div
                                     data-inline-ad-slot={chunkIdx}
@@ -1815,8 +1863,10 @@ export default function App() {
                                         minHeightClass="h-[60px]"
                                         fallback={fallbackStrip}
                                       />
-                                    ) : (
+                                    ) : nativeInlineVisible ? (
                                       <div className="h-[60px] w-full bg-white" aria-hidden="true" />
+                                    ) : (
+                                      fallbackStrip
                                     )}
                                   </div>
                                 );
@@ -1824,6 +1874,10 @@ export default function App() {
                             </React.Fragment>
                           );
                         })}
+
+                        {visibleChunks < tabChunks.length && (
+                          <div ref={loadMoreSentinelRef} className="h-12 w-full" aria-hidden="true" />
+                        )}
                       </div>
                     )}
                   </div>
@@ -1837,49 +1891,54 @@ export default function App() {
       {/* Fixed Exact 60px Bottom Banner Ad Strip — hidden automatically when native Google AdMob Banner is active */}
       {!nativeBannerVisible && (() => {
         const bottomAd = getAdCreative(0);
+        const bottomFallback = (
+          <a
+            href={bottomAd.url}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="flex h-[60px] items-center justify-between gap-3 px-3.5 sm:px-5 bg-white hover:bg-[#FFF9F4] transition-colors"
+          >
+            <div className="flex items-center gap-3 min-w-0">
+              <img
+                src="/assets/aistudio/Vidsaver_logo_c04caae7.JPG"
+                alt="VidSaver"
+                referrerPolicy="no-referrer"
+                className="h-9 w-auto shrink-0 object-contain"
+              />
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5 text-[13px] font-bold text-[#1C1410] truncate">
+                  <span className="truncate">{bottomAd.headline}</span>
+                  <span className="text-[10px] font-semibold text-[#C2410C] shrink-0">
+                    · Ad
+                  </span>
+                </div>
+                <p className="text-[11.5px] text-[#6B5446] truncate">
+                  {bottomAd.subtitle}
+                </p>
+              </div>
+            </div>
+
+            <span className="inline-flex items-center gap-1 min-h-[34px] px-3.5 rounded-lg bg-[#EA580C] text-white text-xs font-bold whitespace-nowrap shrink-0">
+              <span>{bottomAd.cta}</span>
+              <ExternalLink className="h-3 w-3" />
+            </span>
+          </a>
+        );
         return (
           <div className="fixed bottom-0 inset-x-0 z-30 h-[60px] border-t border-[#F5D4BC] bg-white shadow-[0_-2px_10px_rgba(234,88,12,0.08)]">
             <div className="mx-auto max-w-6xl h-full">
-              <AdSenseSlot
-                slotId={ADSENSE_SLOTS.bottom}
-                refreshKey="bottom_fixed"
-                format="horizontal"
-                fixedHeightPx={60}
-                minHeightClass="h-[60px]"
-                fallback={
-                  <a
-                    href={bottomAd.url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="flex h-[60px] items-center justify-between gap-3 px-3.5 sm:px-5 bg-white hover:bg-[#FFF9F4] transition-colors"
-                  >
-                    <div className="flex items-center gap-3 min-w-0">
-                      <img
-                        src="/assets/aistudio/Vidsaver_logo_c04caae7.JPG"
-                        alt="VidSaver"
-                        referrerPolicy="no-referrer"
-                        className="h-9 w-auto shrink-0 object-contain"
-                      />
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-1.5 text-[13px] font-bold text-[#1C1410] truncate">
-                          <span className="truncate">{bottomAd.headline}</span>
-                          <span className="text-[10px] font-semibold text-[#C2410C] shrink-0">
-                            · Ad
-                          </span>
-                        </div>
-                        <p className="text-[11.5px] text-[#6B5446] truncate">
-                          {bottomAd.subtitle}
-                        </p>
-                      </div>
-                    </div>
-
-                    <span className="inline-flex items-center gap-1 min-h-[34px] px-3.5 rounded-lg bg-[#EA580C] text-white text-xs font-bold whitespace-nowrap shrink-0">
-                      <span>{bottomAd.cta}</span>
-                      <ExternalLink className="h-3 w-3" />
-                    </span>
-                  </a>
-                }
-              />
+              {showSplash ? (
+                bottomFallback
+              ) : (
+                <AdSenseSlot
+                  slotId={ADSENSE_SLOTS.bottom}
+                  refreshKey="bottom_fixed"
+                  format="horizontal"
+                  fixedHeightPx={60}
+                  minHeightClass="h-[60px]"
+                  fallback={bottomFallback}
+                />
+              )}
             </div>
           </div>
         );

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Check, Film, Image as ImageIcon, Play } from 'lucide-react';
 import { StatusItem } from '../types';
 import { useLanguage } from '../i18n/LanguageContext';
@@ -15,15 +15,55 @@ const StatusCardInner: React.FC<StatusCardProps> = ({
   onOpen,
 }) => {
   const { t } = useLanguage();
-  const [imgError, setImgError] = useState(false);
+  // 0 = primary thumbUrl, 1 = single retry after fast-fling throttle or previewUrl fallback, 2 = clean icon tile
+  const [fallbackStage, setFallbackStage] = useState<0 | 1 | 2>(0);
+  const [loaded, setLoaded] = useState(false);
+  const retryTimerRef = useRef<number | null>(null);
   const isSticker = item.kind === 'sticker';
   const isVideo = item.kind === 'video';
 
   useEffect(() => {
-    setImgError(false);
+    setFallbackStage(0);
+    setLoaded(false);
+    return () => {
+      if (retryTimerRef.current !== null) {
+        window.clearTimeout(retryTimerRef.current);
+        retryTimerRef.current = null;
+      }
+    };
   }, [item.id, item.thumbUrl, item.previewUrl]);
 
-  const gridImageSrc = item.thumbUrl || (!item.isRealVideo ? item.previewUrl : undefined);
+  const primarySrc = item.thumbUrl || (!item.isRealVideo ? item.previewUrl : undefined);
+
+  let gridImageSrc: string | undefined;
+  if (fallbackStage === 0) {
+    gridImageSrc = primarySrc;
+  } else if (fallbackStage === 1) {
+    if (item.isRealVideo && item.thumbUrl) {
+      gridImageSrc = `${item.thumbUrl}${item.thumbUrl.includes('?') ? '&' : '?'}r=1`;
+    } else if (!item.isRealVideo && item.previewUrl && item.previewUrl !== item.thumbUrl) {
+      gridImageSrc = item.previewUrl;
+    }
+  }
+
+  const handleImageError = () => {
+    if (fallbackStage === 0) {
+      if (item.isRealVideo && item.thumbUrl) {
+        // Retry once cleanly after a fast scroll fling finishes so hardware video decoders never overload
+        if (retryTimerRef.current !== null) window.clearTimeout(retryTimerRef.current);
+        retryTimerRef.current = window.setTimeout(() => {
+          retryTimerRef.current = null;
+          setFallbackStage(1);
+        }, 650);
+      } else if (!item.isRealVideo && item.thumbUrl && item.previewUrl !== item.thumbUrl) {
+        setFallbackStage(1);
+      } else {
+        setFallbackStage(2);
+      }
+    } else {
+      setFallbackStage(2);
+    }
+  };
 
   return (
     <article
@@ -44,27 +84,21 @@ const StatusCardInner: React.FC<StatusCardProps> = ({
           isSticker ? 'aspect-square bg-[#FFF9F3]' : 'aspect-[3/4] bg-[#FDECE0]'
         }`}
       >
-        {gridImageSrc && !imgError ? (
+        {gridImageSrc ? (
           <img
             src={gridImageSrc}
             alt=""
             referrerPolicy="no-referrer"
             loading="lazy"
             decoding="async"
-            onError={() => setImgError(true)}
-            className={`h-full w-full ${
-              isSticker ? 'object-contain p-1.5' : 'object-cover'
-            }`}
-          />
-        ) : item.isRealVideo ? (
-          <video
-            src={`${item.previewUrl}#t=0.1`}
-            muted
-            playsInline
-            preload="metadata"
-            className="h-full w-full bg-[#1C1410] object-cover"
+            onLoad={() => setLoaded(true)}
+            onError={handleImageError}
+            className={`h-full w-full transition-opacity duration-150 ${
+              loaded ? 'opacity-100' : 'opacity-0'
+            } ${isSticker ? 'object-contain p-1.5' : 'object-cover'}`}
           />
         ) : (
+          /* NEVER mount live <video> elements inside the scrolling grid — prevents Android MediaCodec exhaustion & ANR! */
           <div className="flex h-full w-full items-center justify-center bg-gradient-to-br from-[#FFF1E6] to-[#FFE0C7]">
             {isVideo ? (
               <Film className="h-6 w-6 text-[#EA580C]" />

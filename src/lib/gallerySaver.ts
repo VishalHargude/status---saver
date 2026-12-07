@@ -57,8 +57,8 @@ declare global {
   }
 }
 
-const IMAGE_EXT = new Set(['jpg', 'jpeg', 'png', 'gif', 'avif', 'heic', 'heif', 'bmp', 'jfif']);
-const VIDEO_EXT = new Set(['mp4', 'webm', 'mov', '3gp', 'm4v', 'mkv', 'avi', 'mpeg', 'mpg', 'ts', 'flv']);
+const IMAGE_EXT = new Set(['jpg', 'jpeg', 'jpe', 'png', 'gif', 'avif', 'heic', 'heif', 'bmp', 'jfif', 'tif', 'tiff']);
+const VIDEO_EXT = new Set(['mp4', 'webm', 'mov', '3gp', '3gpp', 'm4v', 'mkv', 'avi', 'mpeg', 'mpg', 'ts', 'm2ts', 'flv', 'ogv']);
 const STICKER_EXT = new Set(['webp']);
 
 export function normalizeNativeStatuses(
