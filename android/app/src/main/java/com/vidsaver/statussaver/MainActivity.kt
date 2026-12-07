@@ -316,7 +316,13 @@ class MainActivity : AppCompatActivity() {
         rootLayout.addView(navBarSpacer)
         setContentView(rootLayout)
 
-        initGoogleAdMob()
+        // Defer AdMob SDK & AdView WebView creation until the 3s launch splash finishes assembling
+        // so the 4-layer intro animation runs at locked 60/120fps with ZERO startup jank!
+        rootLayout.postDelayed({
+            if (!isFinishing && !isDestroyed) {
+                initGoogleAdMob()
+            }
+        }, 2350L)
 
         // Measure system status bar + cutout once and keep top spacer FIXED so branding never jumps
         ViewCompat.setOnApplyWindowInsetsListener(rootLayout) { _, windowInsets ->
@@ -439,7 +445,12 @@ class MainActivity : AppCompatActivity() {
                 super.onPageFinished(view, url)
                 isTrustedOriginLoaded = isTrustedAppUrl(url)
                 if (isTrustedOriginLoaded) {
-                    pushStatusesAsync()
+                    // Use non-forced debounced refresh so initial cold start never thrashes SAF disk I/O during splash
+                    rootLayout.postDelayed({
+                        if (!isFinishing && !isDestroyed) {
+                            pushStatusesAsync(force = false)
+                        }
+                    }, 1500L)
                     notifyWebBannerState(isNativeBannerLoaded)
                     notifyWebInlineState(inlineAdLoaded.any { it })
                     requestWebInlineSlotSync()
@@ -471,8 +482,12 @@ class MainActivity : AppCompatActivity() {
             // Optional WebView Ads registration
         }
 
-        // Pre-warm status scan immediately on background thread
-        pushStatusesAsync()
+        // Cached statuses are already hydrated in memory; defer live SAF disk scan until 4-layer logo settles (~1.6s)
+        rootLayout.postDelayed({
+            if (!isFinishing && !isDestroyed) {
+                pushStatusesAsync(force = true)
+            }
+        }, 1600L)
         webView.loadUrl(appUrl)
 
         // First-time launch: open Android's "Use this folder" directly on WhatsApp .Statuses upfront
@@ -1487,17 +1502,22 @@ class MainActivity : AppCompatActivity() {
                     }
 
                     val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
-                    val isGenericMime = mimeRaw.isBlank() ||
-                        mimeRaw.equals("application/octet-stream", ignoreCase = true) ||
-                        mimeRaw.equals("binary/octet-stream", ignoreCase = true)
+                    val guessedFromName = guessMimeFromName(name)
+                    val lowerMime = mimeRaw.lowercase()
+                    val isGenericMime = lowerMime.isBlank() ||
+                        lowerMime == "application/octet-stream" ||
+                        lowerMime == "binary/octet-stream"
+                    val isMp4AliasMime = lowerMime == "application/mp4" ||
+                        lowerMime == "audio/mp4" ||
+                        lowerMime == "video/mp4v-es"
 
                     val mime = when {
+                        guessedFromName.startsWith("video/") -> guessedFromName
+                        isMp4AliasMime -> "video/mp4"
                         !isGenericMime -> mimeRaw
-                        else -> {
-                            val guessed = guessMimeFromName(name)
-                            if (guessed.isNotBlank()) guessed
-                            else contentResolver.getType(docUri) ?: "image/jpeg"
-                        }
+                        isMp4OrVideoHeader(docUri) -> "video/mp4"
+                        guessedFromName.isNotBlank() -> guessedFromName
+                        else -> contentResolver.getType(docUri) ?: "image/jpeg"
                     }
 
                     val size = if (idxSize >= 0) cursor.getLong(idxSize) else 0L
@@ -1531,7 +1551,7 @@ class MainActivity : AppCompatActivity() {
             }
             if (statusRoots.isNotEmpty()) {
                 for (statusRoot in statusRoots) {
-                    scanDirectory(statusRoot, 0, 1)
+                    scanDirectory(statusRoot, 0, 2)
                 }
             } else {
                 // Non-recursive fallback if user selected a direct custom folder
@@ -1599,11 +1619,18 @@ class MainActivity : AppCompatActivity() {
                 return WebResourceResponse("image/jpeg", "UTF-8", 200, "OK", headers, FileInputStream(cacheFile))
             }
 
-            val mime = contentResolver.getType(fileUri) ?: guessMimeFromUri(fileUri)
-            val bitmap: Bitmap? = if (mime.startsWith("video/")) {
+            val rawType = contentResolver.getType(fileUri)?.trim()?.lowercase() ?: ""
+            val guessedType = guessMimeFromUri(fileUri)
+            val isVideo = guessedType.startsWith("video/") ||
+                rawType.startsWith("video/") ||
+                rawType == "application/mp4" ||
+                rawType == "audio/mp4" ||
+                ((rawType.isBlank() || rawType == "application/octet-stream") && isMp4OrVideoHeader(fileUri))
+
+            val bitmap: Bitmap? = if (isVideo) {
                 extractVideoThumbnail(fileUri)
             } else {
-                extractImageThumbnail(fileUri)
+                extractImageThumbnail(fileUri) ?: if (isMp4OrVideoHeader(fileUri)) extractVideoThumbnail(fileUri) else null
             }
 
             if (bitmap != null) {
@@ -1614,7 +1641,7 @@ class MainActivity : AppCompatActivity() {
                 return WebResourceResponse("image/jpeg", "UTF-8", 200, "OK", headers, FileInputStream(cacheFile))
             }
 
-            if (mime.startsWith("video/")) {
+            if (isVideo) {
                 WebResourceResponse("text/plain", "UTF-8", 404, "Not Found", headers, ByteArrayInputStream(ByteArray(0)))
             } else {
                 serveFullMedia(mediaPrefix + encoded, null)
@@ -1645,9 +1672,32 @@ class MainActivity : AppCompatActivity() {
         return try {
             contentResolver.openFileDescriptor(fileUri, "r")?.use { pfd ->
                 retriever.setDataSource(pfd.fileDescriptor)
-                val frame = retriever.getFrameAtTime(500_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                    ?: retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                    ?: retriever.frameAtTime
+                // Photo+Background-Music WhatsApp MP4 statuses often contain only 1 keyframe at frame 0!
+                var frame: Bitmap? = null
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    frame = try {
+                        retriever.getFrameAtIndex(0)
+                    } catch (_: Exception) {
+                        null
+                    }
+                }
+                if (frame == null) {
+                    frame = retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST)
+                        ?: retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                        ?: retriever.getFrameAtTime(500_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                        ?: retriever.frameAtTime
+                }
+                // Fallback to embedded album/cover art if MP4 stores still photo as cover track
+                if (frame == null) {
+                    val artBytes = try {
+                        retriever.embeddedPicture
+                    } catch (_: Exception) {
+                        null
+                    }
+                    if (artBytes != null && artBytes.isNotEmpty()) {
+                        frame = BitmapFactory.decodeByteArray(artBytes, 0, artBytes.size)
+                    }
+                }
                 frame?.let { scaleDown(it, 320) }
             }
         } catch (_: Exception) {
@@ -1685,11 +1735,14 @@ class MainActivity : AppCompatActivity() {
     ): WebResourceResponse? {
         return try {
             val fileUri = resolveSourceUri(url) ?: return null
-            val rawMime = contentResolver.getType(fileUri)
-            val mime = if (!rawMime.isNullOrBlank() && rawMime != "application/octet-stream") {
-                rawMime
-            } else {
-                guessMimeFromUri(fileUri)
+            val rawMime = contentResolver.getType(fileUri)?.trim()?.lowercase() ?: ""
+            val guessedMime = guessMimeFromUri(fileUri)
+            val mime = when {
+                guessedMime.startsWith("video/") -> guessedMime
+                rawMime == "application/mp4" || rawMime == "audio/mp4" || rawMime == "video/mp4v-es" -> "video/mp4"
+                rawMime.isNotBlank() && rawMime != "application/octet-stream" && rawMime != "binary/octet-stream" -> rawMime
+                isMp4OrVideoHeader(fileUri) -> "video/mp4"
+                else -> guessedMime
             }
             val pfd = contentResolver.openFileDescriptor(fileUri, "r") ?: return null
             val fis = FileInputStream(pfd.fileDescriptor)
@@ -1903,13 +1956,43 @@ class MainActivity : AppCompatActivity() {
         return totalCopied
     }
 
+    /**
+     * Sniffs the first 12 bytes to detect ISO-BMFF (MP4 / M4V / 3GP / Photo+Music MP4)
+     * or WebM/MKV containers even when WhatsApp/SAF omits or mislabels MIME types.
+     */
+    private fun isMp4OrVideoHeader(sourceUri: Uri): Boolean {
+        return try {
+            val header = ByteArray(12)
+            val read = contentResolver.openInputStream(sourceUri)?.use { it.read(header) } ?: 0
+            if (read >= 8) {
+                val isFtyp = header[4] == 'f'.code.toByte() &&
+                    header[5] == 't'.code.toByte() &&
+                    header[6] == 'y'.code.toByte() &&
+                    header[7] == 'p'.code.toByte()
+                val isEbml = header[0] == 0x1A.toByte() &&
+                    header[1] == 0x45.toByte() &&
+                    header[2] == 0xDF.toByte() &&
+                    header[3] == 0xA3.toByte()
+                isFtyp || isEbml
+            } else {
+                false
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     private fun resolveNormalizedMime(filename: String, mimeType: String): String {
         val guessed = guessMimeFromName(filename)
+        val lowerMime = mimeType.trim().lowercase()
         if (guessed.startsWith("video/")) {
-            return if (mimeType.startsWith("video/")) mimeType else guessed
+            return if (lowerMime.startsWith("video/")) lowerMime else guessed
         }
-        if (mimeType.isNotBlank() && mimeType != "application/octet-stream") {
-            return mimeType
+        if (lowerMime == "application/mp4" || lowerMime == "audio/mp4" || lowerMime == "video/mp4v-es") {
+            return "video/mp4"
+        }
+        if (lowerMime.isNotBlank() && lowerMime != "application/octet-stream" && lowerMime != "binary/octet-stream") {
+            return lowerMime
         }
         return guessed
     }
@@ -1917,8 +2000,16 @@ class MainActivity : AppCompatActivity() {
     private fun saveMediaToGallery(virtualUrl: String, filename: String, mimeType: String): Boolean {
         return try {
             val sourceUri = resolveSourceUri(virtualUrl) ?: return false
-            val safeName = sanitizeFilename(filename)
-            val effectiveMime = resolveNormalizedMime(safeName, mimeType)
+            var safeName = sanitizeFilename(filename)
+            var effectiveMime = resolveNormalizedMime(safeName, mimeType)
+
+            // Guard against Photo+Music MP4 statuses mislabeled with an image extension/MIME
+            if (!effectiveMime.startsWith("video/") && isMp4OrVideoHeader(sourceUri)) {
+                effectiveMime = "video/mp4"
+                if (!safeName.lowercase().endsWith(".mp4")) {
+                    safeName = safeName.substringBeforeLast('.') + ".mp4"
+                }
+            }
             val isVideo = effectiveMime.startsWith("video/")
 
             val primaryCollection = if (isVideo) {
@@ -1935,27 +2026,65 @@ class MainActivity : AppCompatActivity() {
                 }
             }
 
-            val values = ContentValues().apply {
-                put(MediaStore.MediaColumns.DISPLAY_NAME, safeName)
-                put(MediaStore.MediaColumns.MIME_TYPE, effectiveMime)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    val dir = if (isVideo) Environment.DIRECTORY_MOVIES else Environment.DIRECTORY_PICTURES
-                    put(MediaStore.MediaColumns.RELATIVE_PATH, "$dir/Status Saver")
-                    put(MediaStore.MediaColumns.IS_PENDING, 1)
+            // Tier 1: Movies/Status Saver or Pictures/Status Saver (wrapped in try/catch so OEM exceptions fall through!)
+            var destUri: Uri? = try {
+                val values = ContentValues().apply {
+                    put(MediaStore.MediaColumns.DISPLAY_NAME, safeName)
+                    put(MediaStore.MediaColumns.MIME_TYPE, effectiveMime)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        val dir = if (isVideo) Environment.DIRECTORY_MOVIES else Environment.DIRECTORY_PICTURES
+                        put(MediaStore.MediaColumns.RELATIVE_PATH, "$dir/Status Saver")
+                        put(MediaStore.MediaColumns.IS_PENDING, 1)
+                    }
+                }
+                contentResolver.insert(primaryCollection, values)
+            } catch (_: Exception) {
+                null
+            }
+
+            // Tier 2: Downloads/Status Saver on Android 10+ (bulletproof on strict Xiaomi/Samsung/Vivo/Oppo OEMs)
+            if (destUri == null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                destUri = try {
+                    val fallbackValues = ContentValues().apply {
+                        put(MediaStore.MediaColumns.DISPLAY_NAME, safeName)
+                        put(MediaStore.MediaColumns.MIME_TYPE, effectiveMime)
+                        put(MediaStore.MediaColumns.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/Status Saver")
+                        put(MediaStore.MediaColumns.IS_PENDING, 1)
+                    }
+                    contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, fallbackValues)
+                } catch (_: Exception) {
+                    null
                 }
             }
 
-            var destUri = contentResolver.insert(primaryCollection, values)
-
-            // Fallback to Downloads/Status Saver on Android 10+ if OEM MediaStore rejects Movies/Pictures
-            if (destUri == null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                val fallbackValues = ContentValues().apply {
-                    put(MediaStore.MediaColumns.DISPLAY_NAME, safeName)
-                    put(MediaStore.MediaColumns.MIME_TYPE, effectiveMime)
-                    put(MediaStore.MediaColumns.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/Status Saver")
-                    put(MediaStore.MediaColumns.IS_PENDING, 1)
+            // Tier 3: Default Movies/Pictures root folder without custom subfolder
+            if (destUri == null) {
+                destUri = try {
+                    val rootValues = ContentValues().apply {
+                        put(MediaStore.MediaColumns.DISPLAY_NAME, safeName)
+                        put(MediaStore.MediaColumns.MIME_TYPE, effectiveMime)
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            put(MediaStore.MediaColumns.IS_PENDING, 1)
+                        }
+                    }
+                    contentResolver.insert(primaryCollection, rootValues)
+                } catch (_: Exception) {
+                    null
                 }
-                destUri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, fallbackValues)
+            }
+
+            // Tier 4: Generic MediaStore Downloads root with video/mp4 or application/octet-stream
+            if (destUri == null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                destUri = try {
+                    val genericValues = ContentValues().apply {
+                        put(MediaStore.MediaColumns.DISPLAY_NAME, safeName)
+                        put(MediaStore.MediaColumns.MIME_TYPE, if (isVideo) "video/mp4" else "image/jpeg")
+                        put(MediaStore.MediaColumns.IS_PENDING, 1)
+                    }
+                    contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, genericValues)
+                } catch (_: Exception) {
+                    null
+                }
             }
 
             val targetUri = destUri ?: return false
@@ -1965,15 +2094,22 @@ class MainActivity : AppCompatActivity() {
             }
 
             if (copiedBytes <= 0L) {
-                contentResolver.delete(targetUri, null, null)
+                try {
+                    contentResolver.delete(targetUri, null, null)
+                } catch (_: Exception) {
+                }
                 return false
             }
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                val doneValues = ContentValues().apply {
-                    put(MediaStore.MediaColumns.IS_PENDING, 0)
+                try {
+                    val doneValues = ContentValues().apply {
+                        put(MediaStore.MediaColumns.IS_PENDING, 0)
+                    }
+                    contentResolver.update(targetUri, doneValues, null, null)
+                } catch (_: Exception) {
+                    // File bytes already written cleanly
                 }
-                contentResolver.update(targetUri, doneValues, null, null)
             }
             true
         } catch (_: Exception) {
@@ -2307,6 +2443,6 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_TREE_URI = "wa_tree_uri"
         private const val KEY_LAST_STATUSES_JSON = "wa_last_statuses_json"
         private const val KEY_CACHE_VERSION = "web_cache_ver"
-        private const val CACHE_VERSION = 37
+        private const val CACHE_VERSION = 38
     }
 }

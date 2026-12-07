@@ -65,10 +65,10 @@ export const LaunchSplash: React.FC<LaunchSplashProps> = ({ onComplete }) => {
         isExiting ? 'opacity-0 pointer-events-none' : 'opacity-100'
       }`}
     >
-      {/* Breathing warm studio aura behind the assembling icon */}
+      {/* Breathing warm studio aura behind the assembling icon (pure radial-gradient, zero GPU blur cost) */}
       <div
         aria-hidden="true"
-        className="splash-aura-glow pointer-events-none absolute h-80 w-80 rounded-full bg-[#FFF2E0]/20 blur-3xl"
+        className="splash-aura-glow pointer-events-none absolute h-80 w-80 rounded-full bg-[radial-gradient(circle,rgba(255,242,224,0.28)_0%,rgba(255,242,224,0.08)_46%,rgba(255,242,224,0)_74%)]"
       />
 
       {/* Cinematic zoom-out curtain stage on exit */}
@@ -85,10 +85,10 @@ export const LaunchSplash: React.FC<LaunchSplashProps> = ({ onComplete }) => {
             className="splash-halo-ring pointer-events-none absolute h-[132px] w-[132px] sm:h-[144px] sm:w-[144px] rounded-[34px] border-2 border-[#FFF3E0]/75"
           />
 
-          {/* Dedicated GPU-only soft ground shadow */}
+          {/* Dedicated GPU-only soft ground shadow (pure radial-gradient, zero blur filter) */}
           <div
             aria-hidden="true"
-            className="splash-ground-shadow pointer-events-none absolute -bottom-3.5 h-6 w-[104px] sm:w-[114px] rounded-full bg-[#5C1600]/45 blur-md"
+            className="splash-ground-shadow pointer-events-none absolute -bottom-4 h-7 w-[118px] sm:w-[130px] rounded-full bg-[radial-gradient(ellipse_at_center,rgba(92,22,0,0.46)_0%,rgba(92,22,0,0.18)_52%,rgba(92,22,0,0)_76%)]"
           />
 
           {/* Assembling 4-Part Logo Lock Container */}

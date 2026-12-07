@@ -75,6 +75,18 @@ export default function App() {
   const tRef = useRef(t);
   tRef.current = t;
   const [showSplash, setShowSplash] = useState(true);
+  const [galleryMounted, setGalleryMounted] = useState(false);
+
+  // Defer mounting heavy StatusCard thumbnails until 4-layer splash logo settles (~1.65s)
+  // so 100% of CPU/GPU goes to buttery-smooth startup animation, while gallery is pre-warmed before 3s exit!
+  useEffect(() => {
+    if (!showSplash) {
+      setGalleryMounted(true);
+      return;
+    }
+    const timer = window.setTimeout(() => setGalleryMounted(true), 1650);
+    return () => window.clearTimeout(timer);
+  }, [showSplash]);
   const [activeTab, setActiveTab] = useState<TabKey>(() => {
     if (typeof window === 'undefined') return 'images';
     const param = new URLSearchParams(window.location.search).get('tab');
@@ -1655,7 +1667,9 @@ export default function App() {
               return (
                 <main key={tabKey} className={`w-full min-h-[65vh] ${slideAnimClass}`}>
                   <div className="mx-auto w-full max-w-6xl px-1.5 sm:px-3 py-2 sm:py-3 pb-[72px]">
-                    {tabItems.length === 0 ? (
+                    {!galleryMounted ? (
+                      <div className="min-h-[60vh]" aria-hidden="true" />
+                    ) : tabItems.length === 0 ? (
                       hasPermission ? (
                         <div className="mx-auto mt-10 sm:mt-16 max-w-md rounded-3xl border border-[#F5D4BC] bg-white p-6 text-center shadow-xs">
                           <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-[#FFF3E8] text-[#EA580C]">

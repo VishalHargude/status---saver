@@ -134,7 +134,14 @@ export function classifyStatusFile(name: string, mimeType: string): MediaKind | 
   const mime = (mimeType || '').trim().toLowerCase();
 
   if (STICKER_EXT.has(ext) || mime === 'image/webp') return 'sticker';
-  if (VIDEO_EXT.has(ext) || mime.startsWith('video/')) return 'video';
+  if (
+    VIDEO_EXT.has(ext) ||
+    mime.startsWith('video/') ||
+    mime === 'application/mp4' ||
+    mime === 'audio/mp4'
+  ) {
+    return 'video';
+  }
   if (IMAGE_EXT.has(ext) || mime.startsWith('image/')) return 'image';
   return null;
 }
@@ -317,6 +324,7 @@ export async function saveItemToGallery(
     if (saved) {
       return { blob: new Blob([], { type: item.mimeType }), filename };
     }
+    throw new Error('Unable to save status to gallery');
   }
 
   const blob = await resolveItemBlob(item);
