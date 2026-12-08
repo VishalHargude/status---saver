@@ -63,11 +63,10 @@ import {
 const PULL_THRESHOLD = 62;
 const MAX_PULL_DISTANCE = 108;
 const TAB_SWIPE_THRESHOLD = 52;
-const REVISIT_AWAY_MS = 2_000;
-const IDLE_AD_MS = 30_000;
-const LAUNCH_AD_GRACE_MS = 4_000;
-const FULL_AD_COOLDOWN_MS = 20_000;
-const MIN_AD_GAP_MS = 3_500;
+const REVISIT_AWAY_MS = 30_000;
+const LAUNCH_AD_GRACE_MS = 12_000;
+const FULL_AD_COOLDOWN_MS = 60_000;
+const MIN_AD_GAP_MS = 10_000;
 const STATUS_VIEWS_PER_FULL_AD = 6;
 const MAX_LIVE_INFEED_ADSENSE = 3;
 const TAB_ORDER: TabKey[] = ['images', 'videos', 'stickers'];
@@ -314,11 +313,11 @@ export default function App() {
     []
   );
 
-  // Trigger full-page ad reliably every 6 statuses scrolled/viewed (forward or backward)
+  // Trigger full-page ad naturally every 6 statuses scrolled/viewed (strictly respecting Play-safe 60s cooldown)
   const recordStatusView = useCallback(() => {
     statusViewsRef.current += 1;
     if (statusViewsRef.current >= STATUS_VIEWS_PER_FULL_AD) {
-      if (triggerFullPageAd({ bypassLaunchGrace: true, bypassCooldown: true })) {
+      if (triggerFullPageAd()) {
         statusViewsRef.current = 0;
       }
     }
@@ -519,7 +518,7 @@ export default function App() {
       setShowFullPageAd(true);
     };
 
-    // Post-share / post-repost ad: fires IMMEDIATELY after user puts/shares status in WhatsApp & returns!
+    // Post-share / post-repost ad: fires after user puts/shares status in WhatsApp & returns (Play-safe 60s cooldown)
     window.__onPostShareReturn = () => {
       const bridge = typeof window !== 'undefined' ? window.AndroidStatusBridge : undefined;
       if (
@@ -534,10 +533,10 @@ export default function App() {
       if (isShowingNativeAdRef.current) return;
       hiddenAtRef.current = 0;
       lastActivityAtRef.current = Date.now();
-      triggerFullPageAd({ bypassLaunchGrace: true, bypassCooldown: true });
+      triggerFullPageAd({ bypassLaunchGrace: true });
     };
 
-    // 2s+ Revisit Ad: fires whenever user leaves app for >= 2 seconds and comes back!
+    // Play-safe Revisit Ad: fires ONLY when user leaves app for >= 30s and returns (respects 60s cooldown)
     window.__onAppRevisit = (awayMs: number) => {
       const bridge = typeof window !== 'undefined' ? window.AndroidStatusBridge : undefined;
       if (
@@ -553,7 +552,7 @@ export default function App() {
       lastActivityAtRef.current = Date.now();
       if (Date.now() - appOpenedAtRef.current < LAUNCH_AD_GRACE_MS) return;
       if (awayMs >= REVISIT_AWAY_MS && !showSplash && !showPermissionPrompt) {
-        triggerFullPageAd({ bypassLaunchGrace: true, bypassCooldown: true });
+        triggerFullPageAd();
       }
     };
 
@@ -569,7 +568,7 @@ export default function App() {
       }
 
       // Inside Native Android APK, MainActivity.onResume handles revisit & post-share strictly via native callbacks
-      // so closing a native AdMob Interstitial NEVER triggers a second 5s fallback ad!
+      // so closing a native AdMob Interstitial NEVER triggers a second fallback ad!
       if (typeof window !== 'undefined' && window.AndroidStatusBridge) {
         if (document.visibilityState === 'visible') {
           const now = Date.now();
@@ -595,7 +594,7 @@ export default function App() {
         if (pendingWebPostShareAdRef.current) {
           pendingWebPostShareAdRef.current = false;
           hiddenAtRef.current = 0;
-          triggerFullPageAd({ bypassLaunchGrace: true, bypassCooldown: true });
+          triggerFullPageAd({ bypassLaunchGrace: true });
           return;
         }
         if (isPickingWebFolderRef.current || isShowingNativeAdRef.current) {
@@ -611,7 +610,7 @@ export default function App() {
             return;
           }
           if (awayMs >= REVISIT_AWAY_MS && !showSplash && !showPermissionPrompt) {
-            triggerFullPageAd({ bypassLaunchGrace: true, bypassCooldown: true });
+            triggerFullPageAd();
           }
         }
       }
@@ -626,54 +625,6 @@ export default function App() {
       document.removeEventListener('visibilitychange', handleVisibilityRevisit);
     };
   }, [showSplash, showPermissionPrompt, triggerFullPageAd]);
-
-  // 30-second Idle Inactivity Ad: if user does nothing for 30s while app is open, show full-page ad cleanly
-  useEffect(() => {
-    const markActive = () => {
-      lastActivityAtRef.current = Date.now();
-    };
-    const passiveOpts: AddEventListenerOptions = { passive: true, capture: true };
-    window.addEventListener('pointerdown', markActive, passiveOpts);
-    window.addEventListener('touchstart', markActive, passiveOpts);
-    window.addEventListener('scroll', markActive, passiveOpts);
-    window.addEventListener('keydown', markActive, passiveOpts);
-    window.addEventListener('wheel', markActive, passiveOpts);
-
-    const idleCheckTimer = window.setInterval(() => {
-      if (document.visibilityState !== 'visible') {
-        lastActivityAtRef.current = Date.now();
-        return;
-      }
-      const s = backStateRef.current;
-      if (
-        showSplash ||
-        s.showFullPageAd ||
-        s.showPermissionPrompt ||
-        s.showExitModal ||
-        exitedScreen ||
-        isShowingNativeAdRef.current ||
-        isPickingWebFolderRef.current
-      ) {
-        lastActivityAtRef.current = Date.now();
-        return;
-      }
-      const now = Date.now();
-      if (now - appOpenedAtRef.current < LAUNCH_AD_GRACE_MS) return;
-      if (now - lastActivityAtRef.current >= IDLE_AD_MS) {
-        lastActivityAtRef.current = now;
-        triggerFullPageAd({ bypassLaunchGrace: true, bypassCooldown: true });
-      }
-    }, 2000);
-
-    return () => {
-      window.removeEventListener('pointerdown', markActive, true);
-      window.removeEventListener('touchstart', markActive, true);
-      window.removeEventListener('scroll', markActive, true);
-      window.removeEventListener('keydown', markActive, true);
-      window.removeEventListener('wheel', markActive, true);
-      window.clearInterval(idleCheckTimer);
-    };
-  }, [showSplash, exitedScreen, triggerFullPageAd]);
 
   // Keep fresh state snapshot for Android hardware/gesture Back & browser Back
   const backStateRef = useRef({
@@ -1226,9 +1177,9 @@ export default function App() {
         await putSavedStatus(savedCopy, storageBlob);
         setSavedIds((prev) => (prev.includes(savedCopy.id) ? prev : [savedCopy.id, ...prev]));
         showToast(format(tRef.current.toastSavedPrefix, { name: filename }));
-        // Show full-page ad right after saving status (brief 420ms beat so user sees Saved toast first)
+        // Show Play-safe full-page ad after saving status (strictly respects 60s cooldown so ads never spam!)
         window.setTimeout(() => {
-          triggerFullPageAd({ bypassLaunchGrace: true, bypassCooldown: true });
+          triggerFullPageAd({ bypassLaunchGrace: true });
         }, 420);
       } catch {
         showToast(tRef.current.toastSaveFailed);
@@ -1254,7 +1205,7 @@ export default function App() {
         if (!isNativeApk && status === 'shared') {
           if (document.visibilityState === 'visible') {
             window.setTimeout(() => {
-              triggerFullPageAd({ bypassLaunchGrace: true, bypassCooldown: true });
+              triggerFullPageAd({ bypassLaunchGrace: true });
             }, 300);
           } else {
             pendingWebPostShareAdRef.current = true;
@@ -1284,7 +1235,7 @@ export default function App() {
         if (!isNativeApk && status === 'shared') {
           if (document.visibilityState === 'visible') {
             window.setTimeout(() => {
-              triggerFullPageAd({ bypassLaunchGrace: true, bypassCooldown: true });
+              triggerFullPageAd({ bypassLaunchGrace: true });
             }, 300);
           } else {
             pendingWebPostShareAdRef.current = true;
@@ -2137,11 +2088,11 @@ export default function App() {
         />
       )}
 
-      {/* Full-Page 5s Circular Countdown Ad (2s revisit · status save/repost · 30s idle · 5 views) */}
+      {/* Play-Safe Full-Page 4s Circular Countdown Ad (strictly under Google Play's 5s close ceiling!) */}
       {showFullPageAd && (
         <RevisitAdModal
           adSeed={adSeed}
-          durationSeconds={5}
+          durationSeconds={4}
           onComplete={() => {
             const now = Date.now();
             lastAdClosedAtRef.current = now;

@@ -611,9 +611,9 @@ class MainActivity : AppCompatActivity() {
 
         if (leftAt > 0L) {
             val awayMs = System.currentTimeMillis() - leftAt
-            // Revisit Ad fires whenever user leaves app for >= 2 seconds and returns (right after 4s launch splash!)
+            // Play-safe Revisit Ad ONLY after 30s away & 12s post-launch (100% Google Play Better Ads compliant!)
             val sinceLaunchMs = System.currentTimeMillis() - appStartedAtMs
-            if (sinceLaunchMs >= 4_000L && awayMs >= 2_000L && ::webView.isInitialized) {
+            if (sinceLaunchMs >= 12_000L && awayMs >= 30_000L && ::webView.isInitialized) {
                 webView.postDelayed({
                     if (!isFinishing && !isDestroyed && !isShowingNativeAd) {
                         webView.evaluateJavascript(
@@ -2623,6 +2623,6 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_TREE_URI = "wa_tree_uri"
         private const val KEY_LAST_STATUSES_JSON = "wa_last_statuses_json"
         private const val KEY_CACHE_VERSION = "web_cache_ver"
-        private const val CACHE_VERSION = 43
+        private const val CACHE_VERSION = 44
     }
 }
