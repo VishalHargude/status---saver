@@ -68,7 +68,7 @@ const IDLE_AD_MS = 30_000;
 const LAUNCH_AD_GRACE_MS = 4_000;
 const FULL_AD_COOLDOWN_MS = 20_000;
 const MIN_AD_GAP_MS = 3_500;
-const STATUS_VIEWS_PER_FULL_AD = 5;
+const STATUS_VIEWS_PER_FULL_AD = 6;
 const MAX_LIVE_INFEED_ADSENSE = 3;
 const TAB_ORDER: TabKey[] = ['images', 'videos', 'stickers'];
 
@@ -314,11 +314,11 @@ export default function App() {
     []
   );
 
-  // Trigger full-page ad naturally every 6 statuses viewed (strictly respecting 60s Play-friendly cooldown)
+  // Trigger full-page ad reliably every 6 statuses scrolled/viewed (forward or backward)
   const recordStatusView = useCallback(() => {
     statusViewsRef.current += 1;
     if (statusViewsRef.current >= STATUS_VIEWS_PER_FULL_AD) {
-      if (triggerFullPageAd()) {
+      if (triggerFullPageAd({ bypassLaunchGrace: true, bypassCooldown: true })) {
         statusViewsRef.current = 0;
       }
     }
