@@ -5,14 +5,14 @@ plugins {
 
 android {
     namespace = "com.vidsaver.statussaver"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "com.vidsaver.statussaver"
         minSdk = 24
-        targetSdk = 35
-        versionCode = 45
-        versionName = "1.5.8"
+        targetSdk = 36
+        versionCode = 46
+        versionName = "1.5.9"
     }
 
     signingConfigs {
