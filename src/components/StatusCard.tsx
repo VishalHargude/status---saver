@@ -6,25 +6,25 @@ import { useLanguage } from '../i18n/LanguageContext';
 interface StatusCardProps {
   item: StatusItem;
   isSaved: boolean;
+  eager?: boolean;
   onOpen: (item: StatusItem) => void;
 }
 
 const StatusCardInner: React.FC<StatusCardProps> = ({
   item,
   isSaved,
+  eager = false,
   onOpen,
 }) => {
   const { t } = useLanguage();
   // 0 = primary thumbUrl, 1 = single retry after fast-fling throttle or previewUrl fallback, 2 = clean icon tile
   const [fallbackStage, setFallbackStage] = useState<0 | 1 | 2>(0);
-  const [loaded, setLoaded] = useState(false);
   const retryTimerRef = useRef<number | null>(null);
   const isSticker = item.kind === 'sticker';
   const isVideo = item.kind === 'video';
 
   useEffect(() => {
     setFallbackStage(0);
-    setLoaded(false);
     return () => {
       if (retryTimerRef.current !== null) {
         window.clearTimeout(retryTimerRef.current);
@@ -49,12 +49,11 @@ const StatusCardInner: React.FC<StatusCardProps> = ({
   const handleImageError = () => {
     if (fallbackStage === 0) {
       if (item.isRealVideo && item.thumbUrl) {
-        // Retry once cleanly after a fast scroll fling finishes so hardware video decoders never overload
         if (retryTimerRef.current !== null) window.clearTimeout(retryTimerRef.current);
         retryTimerRef.current = window.setTimeout(() => {
           retryTimerRef.current = null;
           setFallbackStage(1);
-        }, 650);
+        }, 600);
       } else if (!item.isRealVideo && item.thumbUrl && item.previewUrl !== item.thumbUrl) {
         setFallbackStage(1);
       } else {
@@ -66,10 +65,7 @@ const StatusCardInner: React.FC<StatusCardProps> = ({
   };
 
   return (
-    <article
-      style={{ contain: 'layout style paint' }}
-      className="group relative overflow-hidden rounded-lg bg-white border border-[#F3DDD0] hover:border-[#FDBA74] transition-colors duration-150"
-    >
+    <article className="group relative overflow-hidden rounded-lg bg-white border border-[#F3DDD0]">
       <div
         role="button"
         tabIndex={0}
@@ -89,16 +85,14 @@ const StatusCardInner: React.FC<StatusCardProps> = ({
             src={gridImageSrc}
             alt=""
             referrerPolicy="no-referrer"
-            loading="lazy"
-            decoding="async"
-            onLoad={() => setLoaded(true)}
+            loading={eager ? 'eager' : 'lazy'}
+            decoding={eager ? 'sync' : 'async'}
             onError={handleImageError}
-            className={`h-full w-full transition-opacity duration-150 ${
-              loaded ? 'opacity-100' : 'opacity-0'
-            } ${isSticker ? 'object-contain p-1.5' : 'object-cover'}`}
+            className={`h-full w-full ${
+              isSticker ? 'object-contain p-1.5' : 'object-cover'
+            }`}
           />
         ) : (
-          /* NEVER mount live <video> elements inside the scrolling grid — prevents Android MediaCodec exhaustion & ANR! */
           <div className="flex h-full w-full items-center justify-center bg-gradient-to-br from-[#FFF1E6] to-[#FFE0C7]">
             {isVideo ? (
               <Film className="h-6 w-6 text-[#EA580C]" />

@@ -66,7 +66,7 @@ const TAB_SWIPE_THRESHOLD = 52;
 const REVISIT_AWAY_MS = 30_000;
 const LAUNCH_AD_GRACE_MS = 12_000;
 const FULL_AD_COOLDOWN_MS = 60_000;
-const STATUS_VIEWS_PER_FULL_AD = 6;
+const STATUS_VIEWS_PER_FULL_AD = 5;
 const TAB_ORDER: TabKey[] = ['images', 'videos', 'stickers'];
 
 export default function App() {
@@ -1104,12 +1104,12 @@ export default function App() {
   const activeItems = itemsByTab[activeTab];
 
   const chunksByTab = useMemo(() => {
-    const twoRowSize = gridCols * 2;
+    const threeRowSize = gridCols * 3;
     const buildChunks = (list: StatusItem[]) => {
       const chunks: { items: StatusItem[]; startIndex: number }[] = [];
-      for (let i = 0; i < list.length; i += twoRowSize) {
+      for (let i = 0; i < list.length; i += threeRowSize) {
         chunks.push({
-          items: list.slice(i, i + twoRowSize),
+          items: list.slice(i, i + threeRowSize),
           startIndex: i,
         });
       }
@@ -1122,13 +1122,14 @@ export default function App() {
     };
   }, [itemsByTab, gridCols]);
 
-  // Progressive chunked rendering so 100+ statuses NEVER overload WebView memory or cause scroll ANR
-  const [visibleChunks, setVisibleChunks] = useState<number>(6);
+  // Progressive chunked rendering (5 chunks = 30 statuses initially, +5 chunks smoothly ahead of scroll)
+  // ZERO content-visibility height collapse, ZERO ResizeObserver reflows, ZERO scroll listeners = locked 120fps!
+  const [visibleChunks, setVisibleChunks] = useState<number>(5);
   const loadMoreSentinelRef = useRef<HTMLDivElement | null>(null);
   const totalActiveChunks = chunksByTab[activeTab].length;
 
   useEffect(() => {
-    setVisibleChunks(6);
+    setVisibleChunks(5);
   }, [activeTab]);
 
   useEffect(() => {
@@ -1141,93 +1142,14 @@ export default function App() {
     const io = new IntersectionObserver(
       (entries) => {
         if (entries.some((e) => e.isIntersecting)) {
-          setVisibleChunks((prev) => Math.min(totalActiveChunks, prev + 6));
+          setVisibleChunks((prev) => Math.min(totalActiveChunks, prev + 5));
         }
       },
-      { rootMargin: '650px 0px' }
+      { rootMargin: '900px 0px' }
     );
     io.observe(node);
     return () => io.disconnect();
   }, [visibleChunks, totalActiveChunks, activeTab, galleryMounted]);
-
-  // Sync exact document-space positions of 2-line inline ad strips to Android APK ONCE on layout change
-  // (ZERO JS bridge calls during vertical scrolling — native WebView.setOnScrollChangeListener tracks scrollY natively at 60/120fps!)
-  const renderedChunkCount = Math.min(visibleChunks, totalActiveChunks);
-  useEffect(() => {
-    const bridge = typeof window !== 'undefined' ? window.AndroidStatusBridge : undefined;
-    if (!bridge || typeof bridge.setInlineAdSlots !== 'function') return;
-
-    const measureAndSync = () => {
-      const headerBottom = stickyHeaderRef.current?.getBoundingClientRect().bottom ?? 122;
-      const scrollY = window.scrollY || 0;
-      const nodes = document.querySelectorAll<HTMLElement>('[data-inline-ad-slot]');
-      const slots: { top: number; left: number; width: number; height: number }[] = [];
-      nodes.forEach((el) => {
-        const r = el.getBoundingClientRect();
-        if (r.width > 40 && r.height > 20) {
-          slots.push({
-            top: Math.round(r.top + scrollY),
-            left: Math.round(r.left),
-            width: Math.round(r.width),
-            height: Math.round(r.height),
-          });
-        }
-      });
-      bridge.setInlineAdSlots?.(
-        Math.round(headerBottom),
-        window.devicePixelRatio || 1,
-        JSON.stringify(slots)
-      );
-    };
-
-    let debounceTimer = 0;
-    let pendingRaf = 0;
-    const scheduleMeasure = () => {
-      if (debounceTimer) window.clearTimeout(debounceTimer);
-      debounceTimer = window.setTimeout(() => {
-        debounceTimer = 0;
-        if (pendingRaf) return;
-        pendingRaf = window.requestAnimationFrame(() => {
-          pendingRaf = 0;
-          measureAndSync();
-        });
-      }, 140);
-    };
-
-    let scrollSettleTimer = 0;
-    const handleScrollSettle = () => {
-      if (scrollSettleTimer) window.clearTimeout(scrollSettleTimer);
-      scrollSettleTimer = window.setTimeout(() => {
-        scrollSettleTimer = 0;
-        bridge.onWebScroll?.(Math.round(window.scrollY || 0), window.devicePixelRatio || 1);
-      }, 120);
-    };
-
-    window.__syncInlineAdSlots = scheduleMeasure;
-    scheduleMeasure();
-    const settleTimer1 = window.setTimeout(measureAndSync, 320);
-    const settleTimer2 = window.setTimeout(measureAndSync, 1100);
-    window.addEventListener('resize', scheduleMeasure);
-    window.addEventListener('scroll', handleScrollSettle, { passive: true });
-
-    let ro: ResizeObserver | null = null;
-    if (typeof ResizeObserver !== 'undefined' && pagerTrackRef.current) {
-      ro = new ResizeObserver(scheduleMeasure);
-      ro.observe(pagerTrackRef.current);
-    }
-
-    return () => {
-      delete window.__syncInlineAdSlots;
-      if (debounceTimer) window.clearTimeout(debounceTimer);
-      if (pendingRaf) window.cancelAnimationFrame(pendingRaf);
-      if (scrollSettleTimer) window.clearTimeout(scrollSettleTimer);
-      window.clearTimeout(settleTimer1);
-      window.clearTimeout(settleTimer2);
-      window.removeEventListener('resize', scheduleMeasure);
-      window.removeEventListener('scroll', handleScrollSettle);
-      ro?.disconnect();
-    };
-  }, [activeTab, galleryMounted, renderedChunkCount, activeItems.length, gridCols, showSplash, viewerIndex, nativeInlineVisible]);
 
   const handleSaveToGallery = useCallback(
     async (item: StatusItem) => {
@@ -1794,24 +1716,19 @@ export default function App() {
 
                           return (
                             <React.Fragment key={`${tabKey}_chunk_${chunkIdx}`}>
-                              <div
-                                style={{
-                                  contentVisibility: 'auto',
-                                  containIntrinsicSize: 'auto 340px',
-                                }}
-                                className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-1.5 sm:gap-2"
-                              >
+                              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-1.5 sm:gap-2">
                                 {chunk.items.map((item) => (
                                   <StatusCard
                                     key={item.id}
                                     item={item}
                                     isSaved={savedIdSet.has(item.id)}
+                                    eager={chunkIdx === 0}
                                     onOpen={handleOpenStatusCard}
                                   />
                                 ))}
                               </div>
 
-                              {/* Full-width 2-Line Inline Horizontal Ad Strip — strictly locked to exact 60px banner height */}
+                              {/* Full-width 2-Line Inline Horizontal Ad Strip — scrolls natively in document flow with 0 overlay jank */}
                               {showInlineAd && (() => {
                                 const fallbackStrip = (
                                   <a
@@ -1846,15 +1763,9 @@ export default function App() {
                                     </span>
                                   </a>
                                 );
-                                // Native Google AdMob overlays [data-inline-ad-slot] once loaded; until then (and on Web),
-                                // dwell-debounced AdSenseSlot fills live Google ads with zero fast-scroll ANR!
-                                const useLiveAdSlot = !showSplash && !nativeInlineVisible;
                                 return (
-                                  <div
-                                    data-inline-ad-slot={chunkIdx}
-                                    className="h-[60px] overflow-hidden rounded-xl border border-[#F5D4BC] bg-white shadow-2xs"
-                                  >
-                                    {useLiveAdSlot ? (
+                                  <div className="h-[60px] overflow-hidden rounded-xl border border-[#F5D4BC] bg-white shadow-2xs">
+                                    {!showSplash ? (
                                       <AdSenseSlot
                                         slotId={ADSENSE_SLOTS.infeed}
                                         refreshKey={`infeed_${tabKey}_${chunkIdx}`}
@@ -1863,8 +1774,6 @@ export default function App() {
                                         minHeightClass="h-[60px]"
                                         fallback={fallbackStrip}
                                       />
-                                    ) : nativeInlineVisible ? (
-                                      <div className="h-[60px] w-full bg-white" aria-hidden="true" />
                                     ) : (
                                       fallbackStrip
                                     )}
