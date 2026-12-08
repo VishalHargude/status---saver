@@ -42,7 +42,7 @@
   ],
   "rewrites": [
     {
-      "source": "/((?!\\.well-known/|assets/|src/assets/|screenshots/|ads\\.txt|manifest\\.json|manifest\\.webmanifest|sw\\.js|registerSW\\.js|workbox-.*|.*\\.(?:png|jpg|jpeg|svg|webp|ico|js|css|json|txt|webmanifest)).*)",
+      "source": "/((?!\\.well-known/|assets/|src/assets/|screenshots/|playstore/|ads\\.txt|app-ads\\.txt|robots\\.txt|sitemap\\.xml|manifest\\.json|manifest\\.webmanifest|sw\\.js|registerSW\\.js|workbox-.*|.*\\.(?:html|xml|png|jpg|jpeg|svg|webp|ico|js|css|json|txt|webmanifest)).*)",
       "destination": "/index.html"
     }
   ]

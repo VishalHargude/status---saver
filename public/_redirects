@@ -4,4 +4,10 @@
 /sw.js /sw.js 200
 /registerSW.js /registerSW.js 200
 /screenshots/* /screenshots/:splat 200
+/playstore/* /playstore/:splat 200
+/privacy-policy.html /privacy-policy.html 200
+/terms.html /terms.html 200
+/playstore-kit.html /playstore-kit.html 200
+/app-ads.txt /app-ads.txt 200
+/ads.txt /ads.txt 200
 /* /index.html 200
