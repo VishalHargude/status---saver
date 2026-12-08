@@ -82,7 +82,20 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
   const [menuOpen, setMenuOpen] = useState<boolean>(false);
   const [isPlaying, setIsPlaying] = useState<boolean>(true);
   const [videoElapsed, setVideoElapsed] = useState<number>(0);
-  const [centerFullLoadedId, setCenterFullLoadedId] = useState<string | null>(null);
+  const [loadedFullIds, setLoadedFullIds] = useState<Set<string>>(() => new Set());
+  const markFullLoaded = useCallback((id: string) => {
+    setLoadedFullIds((prev) => {
+      if (prev.has(id)) return prev;
+      const next = new Set(prev);
+      next.add(id);
+      // Keep Set compact so long viewing sessions stay tiny in memory
+      if (next.size > 40) {
+        const first = next.values().next().value;
+        if (first !== undefined) next.delete(first);
+      }
+      return next;
+    });
+  }, []);
 
   // Zoom UI state (synced ONLY on gesture start/end or button tap — NEVER per-frame during pinch/pan!)
   const [zoom, setZoom] = useState<number>(1);
@@ -100,7 +113,7 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
 
   const stageRef = useRef<HTMLDivElement | null>(null);
   const trackRef = useRef<HTMLDivElement | null>(null);
-  const zoomImgRef = useRef<HTMLImageElement | null>(null);
+  const zoomImgRef = useRef<HTMLDivElement | null>(null);
   const dragXRef = useRef<number>(0);
   const zoomRef = useRef<number>(1);
   const panRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
@@ -293,10 +306,10 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
         setIsPlaying(true);
         resetZoom(false);
         onNavigate(targetIndex);
-        // Fire 5-status view counter right after slide commits cleanly
-        window.requestAnimationFrame(() => {
+        // Fire swipe counter after slide commits cleanly so it never competes with the swap paint frame
+        window.setTimeout(() => {
           onSwipeStep();
-        });
+        }, 80);
       };
 
       const handleTransitionEnd = (ev: TransitionEvent) => {
@@ -652,7 +665,7 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
     const slideIsVideo = slide.kind === 'video';
 
     if (slideIsSticker) {
-      const stickerSrc = isCenter ? slide.previewUrl : slide.thumbUrl || slide.previewUrl;
+      const stickerSrc = slide.previewUrl;
       return (
         <div
           onDoubleClick={isCenter ? handleDesktopDoubleClick : undefined}
@@ -660,19 +673,22 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
             isCenter && zoom > 1.01 ? 'cursor-grab active:cursor-grabbing' : 'cursor-zoom-in'
           }`}
         >
-          <img
+          <div
             ref={isCenter ? zoomImgRef : undefined}
-            src={stickerSrc}
-            alt=""
-            draggable={false}
-            loading="eager"
-            decoding="async"
-            referrerPolicy="no-referrer"
+            className="relative flex h-full w-full items-center justify-center origin-center"
             style={{ backfaceVisibility: 'hidden' }}
-            className={`h-full w-full object-contain p-6 sm:p-10 origin-center ${
-              isCenter ? 'will-change-transform' : ''
-            }`}
-          />
+          >
+            <img
+              src={stickerSrc}
+              alt=""
+              draggable={false}
+              loading="eager"
+              decoding="async"
+              referrerPolicy="no-referrer"
+              style={{ backfaceVisibility: 'hidden' }}
+              className="h-full w-full object-contain p-6 sm:p-10"
+            />
+          </div>
         </div>
       );
     }
@@ -687,7 +703,7 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
                 alt=""
                 draggable={false}
                 loading="eager"
-                decoding="async"
+                decoding="sync"
                 style={{ backfaceVisibility: 'hidden' }}
                 className="h-full w-full object-contain"
               />
@@ -718,8 +734,11 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
       );
     }
 
-    const hasDistinctThumb = Boolean(slide.thumbUrl && slide.thumbUrl !== slide.previewUrl);
-    const fullReady = !hasDistinctThumb || centerFullLoadedId === slide.id;
+    // UNIFIED ZERO-FLICKER IMAGE SLIDE: identical DOM tree across prev/curr/next so React NEVER unmounts
+    // or flashes the image when swiping side-to-side! viewerUrl is HD-optimized (<=1440px, ~120KB).
+    const displayUrl = slide.viewerUrl || slide.previewUrl;
+    const hasDistinctThumb = Boolean(slide.thumbUrl && slide.thumbUrl !== displayUrl);
+    const fullReady = !hasDistinctThumb || loadedFullIds.has(slide.id);
 
     return (
       <div
@@ -732,49 +751,40 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
             : ''
         }`}
       >
-        {isCenter ? (
-          <>
-            {/* Instant RAM-cached thumbnail base layer — 0ms paint so status NEVER starts black or paints top-strip-by-strip! */}
-            {hasDistinctThumb && !fullReady && (
-              <img
-                src={slide.thumbUrl}
-                alt=""
-                draggable={false}
-                loading="eager"
-                decoding="sync"
-                referrerPolicy="no-referrer"
-                className="pointer-events-none absolute inset-0 h-full w-full object-contain"
-              />
-            )}
+        <div
+          ref={isCenter && !slideIsVideo ? zoomImgRef : undefined}
+          className="relative flex h-full w-full items-center justify-center origin-center"
+          style={{ backfaceVisibility: 'hidden' }}
+        >
+          {/* Persistent RAM-cached thumbnail base layer — ALWAYS mounted so screen NEVER flashes black! */}
+          {hasDistinctThumb && (
             <img
-              ref={!slideIsVideo ? zoomImgRef : undefined}
-              src={slide.previewUrl}
+              src={slide.thumbUrl}
               alt=""
               draggable={false}
               loading="eager"
-              decoding="async"
+              decoding="sync"
               referrerPolicy="no-referrer"
-              onLoad={() => setCenterFullLoadedId(slide.id)}
-              onError={() => setCenterFullLoadedId(slide.id)}
               style={{ backfaceVisibility: 'hidden' }}
-              className={`h-full w-full object-contain origin-center will-change-transform transition-opacity duration-150 ${
-                fullReady ? 'opacity-100' : 'opacity-0'
-              }`}
+              className="pointer-events-none absolute inset-0 h-full w-full object-contain"
             />
-          </>
-        ) : (
-          /* Offscreen adjacent slides render ONLY lightweight cached thumbnails to cut GPU texture RAM by ~90%! */
+          )}
+          {/* Pre-decoded HD layer — already loaded on prev/next slides BEFORE swipe finishes = 0ms zero-flicker swap! */}
           <img
-            src={slide.thumbUrl || slide.previewUrl}
+            src={displayUrl}
             alt=""
             draggable={false}
             loading="eager"
             decoding="async"
             referrerPolicy="no-referrer"
+            onLoad={() => markFullLoaded(slide.id)}
+            onError={() => markFullLoaded(slide.id)}
             style={{ backfaceVisibility: 'hidden' }}
-            className="h-full w-full object-contain"
+            className={`relative z-[1] h-full w-full object-contain ${
+              fullReady ? 'opacity-100' : 'opacity-0'
+            }`}
           />
-        )}
+        </div>
 
         {isCenter && slideIsVideo && !isFullPageAdOpen && (
           <div
@@ -902,42 +912,30 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
               backfaceVisibility: 'hidden',
             }}
           >
-            {prevItem && (
-              <div
-                key={`prev_${prevItem.id}`}
-                className="absolute inset-0 h-full w-full"
-                style={{
-                  transform: `translate3d(calc(-100% - ${SLIDE_GAP_PX}px), 0, 0)`,
-                  backfaceVisibility: 'hidden',
-                }}
-              >
-                {renderSlide(prevItem, false)}
-              </div>
-            )}
-
-            <div
-              key={`curr_${item.id}`}
-              className="absolute inset-0 h-full w-full"
-              style={{
-                transform: 'translate3d(0, 0, 0)',
-                backfaceVisibility: 'hidden',
-              }}
-            >
-              {renderSlide(item, true)}
-            </div>
-
-            {nextItem && (
-              <div
-                key={`next_${nextItem.id}`}
-                className="absolute inset-0 h-full w-full"
-                style={{
-                  transform: `translate3d(calc(100% + ${SLIDE_GAP_PX}px), 0, 0)`,
-                  backfaceVisibility: 'hidden',
-                }}
-              >
-                {renderSlide(nextItem, false)}
-              </div>
-            )}
+            {/* STABLE key={slide.id} (NO prev_/curr_/next_ prefix!): React keeps the exact painted DOM node alive across swipes = ZERO FLICKER! */}
+            {[
+              prevItem ? { slide: prevItem, offset: -1 as const } : null,
+              { slide: item, offset: 0 as const },
+              nextItem ? { slide: nextItem, offset: 1 as const } : null,
+            ]
+              .filter((entry): entry is { slide: StatusItem; offset: -1 | 0 | 1 } => entry !== null)
+              .map(({ slide, offset }) => (
+                <div
+                  key={slide.id}
+                  className="absolute inset-0 h-full w-full"
+                  style={{
+                    transform:
+                      offset === -1
+                        ? `translate3d(calc(-100% - ${SLIDE_GAP_PX}px), 0, 0)`
+                        : offset === 1
+                          ? `translate3d(calc(100% + ${SLIDE_GAP_PX}px), 0, 0)`
+                          : 'translate3d(0, 0, 0)',
+                    backfaceVisibility: 'hidden',
+                  }}
+                >
+                  {renderSlide(slide, offset === 0)}
+                </div>
+              ))}
           </div>
 
           {/* One-time Swipe Discovery Hint */}

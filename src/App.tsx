@@ -63,10 +63,13 @@ import {
 const PULL_THRESHOLD = 62;
 const MAX_PULL_DISTANCE = 108;
 const TAB_SWIPE_THRESHOLD = 52;
-const REVISIT_AWAY_MS = 30_000;
-const LAUNCH_AD_GRACE_MS = 12_000;
-const FULL_AD_COOLDOWN_MS = 60_000;
+const REVISIT_AWAY_MS = 2_000;
+const IDLE_AD_MS = 30_000;
+const LAUNCH_AD_GRACE_MS = 4_000;
+const FULL_AD_COOLDOWN_MS = 20_000;
+const MIN_AD_GAP_MS = 3_500;
 const STATUS_VIEWS_PER_FULL_AD = 5;
+const MAX_LIVE_INFEED_ADSENSE = 3;
 const TAB_ORDER: TabKey[] = ['images', 'videos', 'stickers'];
 
 export default function App() {
@@ -155,11 +158,6 @@ export default function App() {
     );
   });
 
-  const [nativeInlineVisible, setNativeInlineVisible] = useState<boolean>(() => {
-    if (typeof window === 'undefined') return false;
-    return Boolean(window.__nativeAdMobInlineLoaded);
-  });
-
   useEffect(() => {
     const syncNativeBanner = () => {
       const bridge = typeof window !== 'undefined' ? window.AndroidStatusBridge : undefined;
@@ -168,7 +166,6 @@ export default function App() {
           (bridge && typeof bridge.hasNativeBannerAd === 'function' && bridge.hasNativeBannerAd())
       );
       setNativeBannerVisible(loaded);
-      setNativeInlineVisible(Boolean(window.__nativeAdMobInlineLoaded));
     };
 
     const handleNativeBannerEvent = (event: Event) => {
@@ -176,17 +173,10 @@ export default function App() {
       setNativeBannerVisible(Boolean(custom.detail?.loaded));
     };
 
-    const handleNativeInlineEvent = (event: Event) => {
-      const custom = event as CustomEvent<{ loaded?: boolean }>;
-      setNativeInlineVisible(Boolean(custom.detail?.loaded));
-    };
-
     syncNativeBanner();
     window.addEventListener('native-admob-banner', handleNativeBannerEvent);
-    window.addEventListener('native-admob-inline', handleNativeInlineEvent);
     return () => {
       window.removeEventListener('native-admob-banner', handleNativeBannerEvent);
-      window.removeEventListener('native-admob-inline', handleNativeInlineEvent);
     };
   }, []);
 
@@ -209,6 +199,8 @@ export default function App() {
   const appOpenedAtRef = useRef<number>(Date.now());
   const hiddenAtRef = useRef<number>(0);
   const lastFullAdAtRef = useRef<number>(0);
+  const lastAdClosedAtRef = useRef<number>(0);
+  const lastActivityAtRef = useRef<number>(Date.now());
   const statusViewsRef = useRef<number>(0);
   const isPickingWebFolderRef = useRef<boolean>(false);
   const isShowingNativeAdRef = useRef<boolean>(false);
@@ -276,6 +268,10 @@ export default function App() {
       }
       if (backStateRef.current.showFullPageAd || isShowingNativeAdRef.current) return false;
       const now = Date.now();
+      // Never double-fire back-to-back within 3.5s of closing the previous ad
+      if (lastAdClosedAtRef.current > 0 && now - lastAdClosedAtRef.current < MIN_AD_GAP_MS) {
+        return false;
+      }
       if (!options?.bypassLaunchGrace && now - appOpenedAtRef.current < LAUNCH_AD_GRACE_MS) {
         return false;
       }
@@ -288,6 +284,7 @@ export default function App() {
       }
       hiddenAtRef.current = 0;
       lastFullAdAtRef.current = now;
+      lastActivityAtRef.current = now;
       setAdSeed((prev) => prev + 1);
 
       // Immediately silence & pause any playing status video/audio BEFORE the ad appears (zero background sound!)
@@ -500,13 +497,16 @@ export default function App() {
     return () => window.removeEventListener('resize', updateCols);
   }, []);
 
-  // Revisit Ad (2s+ away, skipped during initial 5s launch, folder picker, & native AdMob interstitial)
+  // Revisit Ad (2s+ away), Post-Share/Repost Ad (immediate), & 30s Idle Inactivity Ad
   useEffect(() => {
     window.__onNativeInterstitialClosed = () => {
+      const now = Date.now();
       isShowingNativeAdRef.current = false;
       setIsNativeAdOpen(false);
       hiddenAtRef.current = 0;
-      lastFullAdAtRef.current = Date.now();
+      lastFullAdAtRef.current = now;
+      lastAdClosedAtRef.current = now;
+      lastActivityAtRef.current = now;
       window.dispatchEvent(new Event('native-ad-closed'));
     };
 
@@ -515,10 +515,11 @@ export default function App() {
       isShowingNativeAdRef.current = false;
       setIsNativeAdOpen(false);
       hiddenAtRef.current = 0;
+      lastActivityAtRef.current = Date.now();
       setShowFullPageAd(true);
     };
 
-    // Post-share / post-repost ad: fires strictly AFTER user finishes sharing status in WhatsApp & returns!
+    // Post-share / post-repost ad: fires IMMEDIATELY after user puts/shares status in WhatsApp & returns!
     window.__onPostShareReturn = () => {
       const bridge = typeof window !== 'undefined' ? window.AndroidStatusBridge : undefined;
       if (
@@ -532,9 +533,11 @@ export default function App() {
       }
       if (isShowingNativeAdRef.current) return;
       hiddenAtRef.current = 0;
-      triggerFullPageAd({ bypassLaunchGrace: true });
+      lastActivityAtRef.current = Date.now();
+      triggerFullPageAd({ bypassLaunchGrace: true, bypassCooldown: true });
     };
 
+    // 2s+ Revisit Ad: fires whenever user leaves app for >= 2 seconds and comes back!
     window.__onAppRevisit = (awayMs: number) => {
       const bridge = typeof window !== 'undefined' ? window.AndroidStatusBridge : undefined;
       if (
@@ -547,9 +550,10 @@ export default function App() {
         setIsNativeAdOpen(false);
       }
       if (isShowingNativeAdRef.current) return;
+      lastActivityAtRef.current = Date.now();
       if (Date.now() - appOpenedAtRef.current < LAUNCH_AD_GRACE_MS) return;
       if (awayMs >= REVISIT_AWAY_MS && !showSplash && !showPermissionPrompt) {
-        triggerFullPageAd();
+        triggerFullPageAd({ bypassLaunchGrace: true, bypassCooldown: true });
       }
     };
 
@@ -568,11 +572,14 @@ export default function App() {
       // so closing a native AdMob Interstitial NEVER triggers a second 5s fallback ad!
       if (typeof window !== 'undefined' && window.AndroidStatusBridge) {
         if (document.visibilityState === 'visible') {
+          const now = Date.now();
           hiddenAtRef.current = 0;
+          lastActivityAtRef.current = now;
           if (isShowingNativeAdRef.current) {
             isShowingNativeAdRef.current = false;
             setIsNativeAdOpen(false);
-            lastFullAdAtRef.current = Date.now();
+            lastFullAdAtRef.current = now;
+            lastAdClosedAtRef.current = now;
             window.dispatchEvent(new Event('native-ad-closed'));
           }
         }
@@ -584,10 +591,11 @@ export default function App() {
           hiddenAtRef.current = Date.now();
         }
       } else if (document.visibilityState === 'visible') {
+        lastActivityAtRef.current = Date.now();
         if (pendingWebPostShareAdRef.current) {
           pendingWebPostShareAdRef.current = false;
           hiddenAtRef.current = 0;
-          triggerFullPageAd({ bypassLaunchGrace: true });
+          triggerFullPageAd({ bypassLaunchGrace: true, bypassCooldown: true });
           return;
         }
         if (isPickingWebFolderRef.current || isShowingNativeAdRef.current) {
@@ -603,7 +611,7 @@ export default function App() {
             return;
           }
           if (awayMs >= REVISIT_AWAY_MS && !showSplash && !showPermissionPrompt) {
-            triggerFullPageAd();
+            triggerFullPageAd({ bypassLaunchGrace: true, bypassCooldown: true });
           }
         }
       }
@@ -618,6 +626,54 @@ export default function App() {
       document.removeEventListener('visibilitychange', handleVisibilityRevisit);
     };
   }, [showSplash, showPermissionPrompt, triggerFullPageAd]);
+
+  // 30-second Idle Inactivity Ad: if user does nothing for 30s while app is open, show full-page ad cleanly
+  useEffect(() => {
+    const markActive = () => {
+      lastActivityAtRef.current = Date.now();
+    };
+    const passiveOpts: AddEventListenerOptions = { passive: true, capture: true };
+    window.addEventListener('pointerdown', markActive, passiveOpts);
+    window.addEventListener('touchstart', markActive, passiveOpts);
+    window.addEventListener('scroll', markActive, passiveOpts);
+    window.addEventListener('keydown', markActive, passiveOpts);
+    window.addEventListener('wheel', markActive, passiveOpts);
+
+    const idleCheckTimer = window.setInterval(() => {
+      if (document.visibilityState !== 'visible') {
+        lastActivityAtRef.current = Date.now();
+        return;
+      }
+      const s = backStateRef.current;
+      if (
+        showSplash ||
+        s.showFullPageAd ||
+        s.showPermissionPrompt ||
+        s.showExitModal ||
+        exitedScreen ||
+        isShowingNativeAdRef.current ||
+        isPickingWebFolderRef.current
+      ) {
+        lastActivityAtRef.current = Date.now();
+        return;
+      }
+      const now = Date.now();
+      if (now - appOpenedAtRef.current < LAUNCH_AD_GRACE_MS) return;
+      if (now - lastActivityAtRef.current >= IDLE_AD_MS) {
+        lastActivityAtRef.current = now;
+        triggerFullPageAd({ bypassLaunchGrace: true, bypassCooldown: true });
+      }
+    }, 2000);
+
+    return () => {
+      window.removeEventListener('pointerdown', markActive, true);
+      window.removeEventListener('touchstart', markActive, true);
+      window.removeEventListener('scroll', markActive, true);
+      window.removeEventListener('keydown', markActive, true);
+      window.removeEventListener('wheel', markActive, true);
+      window.clearInterval(idleCheckTimer);
+    };
+  }, [showSplash, exitedScreen, triggerFullPageAd]);
 
   // Keep fresh state snapshot for Android hardware/gesture Back & browser Back
   const backStateRef = useRef({
@@ -1170,13 +1226,17 @@ export default function App() {
         await putSavedStatus(savedCopy, storageBlob);
         setSavedIds((prev) => (prev.includes(savedCopy.id) ? prev : [savedCopy.id, ...prev]));
         showToast(format(tRef.current.toastSavedPrefix, { name: filename }));
+        // Show full-page ad right after saving status (brief 420ms beat so user sees Saved toast first)
+        window.setTimeout(() => {
+          triggerFullPageAd({ bypassLaunchGrace: true, bypassCooldown: true });
+        }, 420);
       } catch {
         showToast(tRef.current.toastSaveFailed);
       } finally {
         setSavingId(null);
       }
     },
-    [showToast, format]
+    [showToast, format, triggerFullPageAd]
   );
 
   const handleShare = useCallback(
@@ -1194,7 +1254,7 @@ export default function App() {
         if (!isNativeApk && status === 'shared') {
           if (document.visibilityState === 'visible') {
             window.setTimeout(() => {
-              triggerFullPageAd({ bypassLaunchGrace: true });
+              triggerFullPageAd({ bypassLaunchGrace: true, bypassCooldown: true });
             }, 300);
           } else {
             pendingWebPostShareAdRef.current = true;
@@ -1224,7 +1284,7 @@ export default function App() {
         if (!isNativeApk && status === 'shared') {
           if (document.visibilityState === 'visible') {
             window.setTimeout(() => {
-              triggerFullPageAd({ bypassLaunchGrace: true });
+              triggerFullPageAd({ bypassLaunchGrace: true, bypassCooldown: true });
             }, 300);
           } else {
             pendingWebPostShareAdRef.current = true;
@@ -1763,9 +1823,11 @@ export default function App() {
                                     </span>
                                   </a>
                                 );
+                                // Cap live in-feed AdSense iframes to max 3 per tab so deep scrolling NEVER OOM-crashes Android WebView!
+                                const mountLiveInfeedAd = !showSplash && chunkIdx < MAX_LIVE_INFEED_ADSENSE;
                                 return (
                                   <div className="h-[60px] overflow-hidden rounded-xl border border-[#F5D4BC] bg-white shadow-2xs">
-                                    {!showSplash ? (
+                                    {mountLiveInfeedAd ? (
                                       <AdSenseSlot
                                         slotId={ADSENSE_SLOTS.infeed}
                                         refreshKey={`infeed_${tabKey}_${chunkIdx}`}
@@ -2075,12 +2137,15 @@ export default function App() {
         />
       )}
 
-      {/* Full-Page 5s Circular Countdown Ad (5 scrolls · 2s revisit · status share/reshare) */}
+      {/* Full-Page 5s Circular Countdown Ad (2s revisit · status save/repost · 30s idle · 5 views) */}
       {showFullPageAd && (
         <RevisitAdModal
           adSeed={adSeed}
           durationSeconds={5}
           onComplete={() => {
+            const now = Date.now();
+            lastAdClosedAtRef.current = now;
+            lastActivityAtRef.current = now;
             setShowFullPageAd(false);
             rotateScreenAds();
           }}
