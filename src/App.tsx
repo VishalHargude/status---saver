@@ -140,6 +140,7 @@ export default function App() {
   const touchStartTimeRef = useRef<number>(0);
   const gestureAxisRef = useRef<'none' | 'pull' | 'tab'>('none');
   const isPullingRef = useRef(false);
+  const dragRafRef = useRef<number | null>(null);
 
   const [menuOpen, setMenuOpen] = useState(false);
   const [showLanguagePicker, setShowLanguagePicker] = useState(false);
@@ -926,6 +927,8 @@ export default function App() {
     (e: React.TouchEvent<HTMLDivElement>) => {
       if (
         viewerIndex !== null ||
+        menuOpen ||
+        showNotifications ||
         showAbout ||
         showContactUs ||
         showLanguagePicker ||
@@ -946,6 +949,8 @@ export default function App() {
     },
     [
       viewerIndex,
+      menuOpen,
+      showNotifications,
       showAbout,
       showContactUs,
       showLanguagePicker,
@@ -971,12 +976,10 @@ export default function App() {
       if (gestureAxisRef.current === 'none' && (absX > 9 || absY > 9)) {
         if (absX > absY * 1.15) {
           gestureAxisRef.current = 'tab';
-          window.AndroidStatusBridge?.setInlineAdsSuppressed?.(true);
         } else if (deltaY > 0 && window.scrollY <= 1 && !isRefreshing) {
           gestureAxisRef.current = 'pull';
-          window.AndroidStatusBridge?.setInlineAdsSuppressed?.(true);
         } else {
-          // Normal vertical page scroll — release gesture tracking immediately for native 60fps scroll
+          // Normal vertical page scroll — release gesture tracking immediately for native 60/120fps scroll
           isPullingRef.current = false;
           return;
         }
@@ -992,7 +995,14 @@ export default function App() {
           ? Math.round(deltaX * 0.22)
           : Math.max(-maxDrag, Math.min(maxDrag, Math.round(deltaX)));
         tabSwipeXRef.current = nextX;
-        applyPagerTransform(nextX, true, currentIdx);
+        if (dragRafRef.current === null) {
+          dragRafRef.current = window.requestAnimationFrame(() => {
+            dragRafRef.current = null;
+            if (gestureAxisRef.current === 'tab') {
+              applyPagerTransform(tabSwipeXRef.current, true, TAB_ORDER.indexOf(activeTab));
+            }
+          });
+        }
         return;
       }
 
@@ -1000,10 +1010,18 @@ export default function App() {
         if (deltaY > 6 && window.scrollY <= 1) {
           const elastic = Math.round(MAX_PULL_DISTANCE * (1 - Math.exp(-deltaY / 135)));
           pullDistanceRef.current = elastic;
-          applyPullTransform(elastic, true, false);
         } else if (deltaY <= 0 && pullDistanceRef.current !== 0) {
           pullDistanceRef.current = 0;
-          applyPullTransform(0, true, false);
+        } else {
+          return;
+        }
+        if (dragRafRef.current === null) {
+          dragRafRef.current = window.requestAnimationFrame(() => {
+            dragRafRef.current = null;
+            if (gestureAxisRef.current === 'pull') {
+              applyPullTransform(pullDistanceRef.current, true, false);
+            }
+          });
         }
       }
     },
@@ -1012,6 +1030,10 @@ export default function App() {
 
   const handleTouchEnd = useCallback(() => {
     if (!isPullingRef.current) return;
+    if (dragRafRef.current !== null) {
+      window.cancelAnimationFrame(dragRafRef.current);
+      dragRafRef.current = null;
+    }
     const axis = gestureAxisRef.current;
     const elapsedMs = Math.max(1, Date.now() - touchStartTimeRef.current);
     isPullingRef.current = false;
@@ -1049,11 +1071,6 @@ export default function App() {
       } else {
         applyPagerTransform(0, false, currentIdx);
       }
-      window.setTimeout(() => {
-        if (!isInlineOverlaySuppressedRef.current) {
-          window.AndroidStatusBridge?.setInlineAdsSuppressed?.(false);
-        }
-      }, 240);
       return;
     }
 

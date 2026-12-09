@@ -65,7 +65,7 @@ const StatusCardInner: React.FC<StatusCardProps> = ({
   };
 
   return (
-    <article className="group relative overflow-hidden rounded-lg bg-white border border-[#F3DDD0]">
+    <article className="group relative overflow-hidden rounded-lg bg-white border border-[#F3DDD0] [contain:layout_paint]">
       <div
         role="button"
         tabIndex={0}
@@ -86,7 +86,8 @@ const StatusCardInner: React.FC<StatusCardProps> = ({
             alt=""
             referrerPolicy="no-referrer"
             loading={eager ? 'eager' : 'lazy'}
-            decoding={eager ? 'sync' : 'async'}
+            decoding="async"
+            fetchPriority={eager ? 'high' : 'auto'}
             onError={handleImageError}
             className={`h-full w-full ${
               isSticker ? 'object-contain p-1.5' : 'object-cover'

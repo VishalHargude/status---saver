@@ -147,7 +147,7 @@ object StatusNotificationManager {
             ).build()
             WorkManager.getInstance(context.applicationContext).enqueueUniquePeriodicWork(
                 WORK_NAME,
-                ExistingPeriodicWorkPolicy.KEEP,
+                ExistingPeriodicWorkPolicy.UPDATE,
                 request
             )
         } catch (_: Throwable) {
@@ -179,16 +179,26 @@ object StatusNotificationManager {
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             val existing = prefs.getStringSet(KEY_SEEN_STATUS_KEYS, null)?.toMutableSet() ?: LinkedHashSet()
             val freshKeys = ArrayList<String>(arr.length())
+            var addedAny = false
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i) ?: continue
                 val name = obj.optString("name", "")
                 val created = obj.optLong("createdAt", 0L)
                 if (name.isNotBlank()) {
-                    freshKeys.add("$name|$created")
+                    val key = "$name|$created"
+                    freshKeys.add(key)
+                    if (existing.add(key)) {
+                        addedAny = true
+                    }
                 }
             }
             if (freshKeys.isEmpty()) return
-            existing.addAll(freshKeys)
+            val now = System.currentTimeMillis()
+            val lastOpen = prefs.getLong(KEY_LAST_APP_OPEN_MS, 0L)
+            if (!addedAny && now - lastOpen < 60_000L) {
+                cancelUnseenNotification(context)
+                return
+            }
             // Keep preferences compact (latest ~260 keys)
             val trimmed: Set<String> = if (existing.size > 260) {
                 (freshKeys + existing.toList().takeLast(140)).toSet()
@@ -197,7 +207,7 @@ object StatusNotificationManager {
             }
             prefs.edit()
                 .putStringSet(KEY_SEEN_STATUS_KEYS, trimmed)
-                .putLong(KEY_LAST_APP_OPEN_MS, System.currentTimeMillis())
+                .putLong(KEY_LAST_APP_OPEN_MS, now)
                 .apply()
             cancelUnseenNotification(context)
         } catch (_: Throwable) {
@@ -321,33 +331,37 @@ object StatusNotificationManager {
             val breakdown = if (parts.isNotEmpty()) parts.joinToString(" • ") else "$count new statuses"
 
             val title = when {
-                count == 1 -> "🔥 १ नवीन स्टेटस तुमची वाट पाहत आहे!"
-                hour < 12 && variant == 0 -> "☀️ सुप्रभात! $count नवीन स्टेटस पाहायचे राहिलेत"
-                hour < 12 -> "🔥 Don't miss $count fresh statuses today!"
+                count == 1 -> "1 unseen status waiting for you"
+                hour < 12 && variant == 0 -> "$count new statuses this morning"
+                hour < 12 -> "Don't miss $count unseen statuses"
                 hour in 12..16 && scan.videos >= 2 && variant == 0 ->
-                    "🎬 मित्रांनी ${scan.videos} नवीन व्हिडिओ स्टेटस टाकलेत!"
-                hour in 12..16 -> "👀 मित्रांनी $count नवीन स्टेटस टाकलेत — लगेच पहा!"
-                variant == 0 -> "⏳ $count स्टेटस २४ तासांत गायब होतील — आत्ताच पहा!"
-                else -> "✨ आजचे $count खास स्टेटस पाहायचे राहिलेत!"
+                    "${scan.videos} new video statuses posted"
+                hour in 12..16 -> "$count unseen statuses from your contacts"
+                variant == 0 -> "$count statuses expiring within 24 hours"
+                else -> "Don't miss today's $count unseen statuses"
             }
 
-            val shortText = when (variant) {
-                0 -> "$breakdown • गायब होण्यापूर्वी HD मध्ये सेव्ह करा!"
-                else -> "$breakdown waiting — tap to view & save before 24h!"
-            }
+            val shortText = "$breakdown • Tap to view & save in HD before they disappear."
             val expandedText =
-                "$breakdown — तुम्ही अजून हे स्टेटस पाहिले नाहीत! २४ तासांत ते गायब होण्यापूर्वी आता उघडा, HD मध्ये सेव्ह करा किंवा शेअर करा."
+                "$breakdown — तुम्ही अजून हे स्टेटस पाहिले नाहीत. २४ तासांत गायब होण्यापूर्वी HD मध्ये पहा आणि सेव्ह करा."
 
             val previewBitmap = scan.newestImageUri?.let { decodeSmallPreviewBitmap(context, it) }
+            val openPendingIntent = buildLaunchPendingIntent(context, 101, "unseen_status")
 
             val builder = NotificationCompat.Builder(context, CHANNEL_UNSEEN)
                 .setSmallIcon(R.drawable.ic_stat_status_saver)
                 .setColor(SAFFRON_ACCENT)
+                .setSubText("Don't Miss Status")
                 .setContentTitle(title)
                 .setContentText(shortText)
+                .setCategory(NotificationCompat.CATEGORY_REMINDER)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                 .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+                .setOnlyAlertOnce(true)
                 .setAutoCancel(true)
-                .setContentIntent(buildLaunchPendingIntent(context, 101, "unseen_status"))
+                .setNumber(count)
+                .setContentIntent(openPendingIntent)
+                .addAction(0, "View Statuses", openPendingIntent)
 
             if (previewBitmap != null) {
                 builder.setLargeIcon(previewBitmap)
@@ -377,14 +391,20 @@ object StatusNotificationManager {
     private fun postFestivalNotification(context: Context, festival: FestivalWish): Boolean {
         return try {
             val cardBitmap = FestivalCalendar.renderFestivalCardBitmap(festival)
+            val openPendingIntent = buildLaunchPendingIntent(context, 102, "festival_wish")
             val builder = NotificationCompat.Builder(context, CHANNEL_FESTIVAL)
                 .setSmallIcon(R.drawable.ic_stat_status_saver)
                 .setColor(SAFFRON_ACCENT)
+                .setSubText("Festival Wishes")
                 .setContentTitle(festival.title)
                 .setContentText(festival.subtitle)
+                .setCategory(NotificationCompat.CATEGORY_SOCIAL)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                 .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+                .setOnlyAlertOnce(true)
                 .setAutoCancel(true)
-                .setContentIntent(buildLaunchPendingIntent(context, 102, "festival_wish"))
+                .setContentIntent(openPendingIntent)
+                .addAction(0, "Open Status Saver", openPendingIntent)
 
             if (cardBitmap != null) {
                 builder.setLargeIcon(cardBitmap)

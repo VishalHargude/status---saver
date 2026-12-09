@@ -191,7 +191,7 @@ class MainActivity : AppCompatActivity() {
                 treeUri,
                 if (takeFlags != 0) takeFlags else Intent.FLAG_GRANT_READ_URI_PERMISSION
             )
-            prefs.edit().putString(KEY_TREE_URI, treeUri.toString()).commit()
+            prefs.edit().putString(KEY_TREE_URI, treeUri.toString()).apply()
             cachedRootsTreeUri = null
             cachedStatusRoots = null
             refreshAuthorizedTreeIdCache()
@@ -649,6 +649,15 @@ class MainActivity : AppCompatActivity() {
         webView.onResume()
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        ioExecutor.execute {
+            StatusNotificationManager.recordAppOpened(applicationContext)
+        }
+        pushStatusesAsync(force = true)
+    }
+
     override fun onPause() {
         pauseWebMediaPlayback()
         adView?.pause()
@@ -687,8 +696,12 @@ class MainActivity : AppCompatActivity() {
         val leftAt = leftAppAtMs
         leftAppAtMs = 0L
 
-        StatusNotificationManager.recordAppOpened(applicationContext)
-        notifyWebNotificationPrefs()
+        ioExecutor.execute {
+            StatusNotificationManager.recordAppOpened(applicationContext)
+            if (!isFinishing && !isDestroyed) {
+                notifyWebNotificationPrefs()
+            }
+        }
 
         if (isPickingFolder || isRequestingNotificationPermission) {
             isPickingFolder = false
@@ -2746,8 +2759,12 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun sendPreviewNotification(kind: String): Boolean {
             if (!isTrustedOriginLoaded) return false
+            if (!StatusNotificationManager.hasNotificationPermission(applicationContext)) return false
             val safeKind = if (kind == "festival") "festival" else "status"
-            return StatusNotificationManager.sendPreviewNotification(applicationContext, safeKind)
+            ioExecutor.execute {
+                StatusNotificationManager.sendPreviewNotification(applicationContext, safeKind)
+            }
+            return true
         }
     }
 
@@ -2760,6 +2777,6 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_LAST_STATUSES_JSON = "wa_last_statuses_json"
         private const val KEY_CACHE_VERSION = "web_cache_ver"
         private const val KEY_NOTIF_PROMPTED = "notif_perm_prompted"
-        private const val CACHE_VERSION = 46
+        private const val CACHE_VERSION = 47
     }
 }
