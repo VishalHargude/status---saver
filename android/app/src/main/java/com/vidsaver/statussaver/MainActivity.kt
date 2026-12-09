@@ -2760,6 +2760,6 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_LAST_STATUSES_JSON = "wa_last_statuses_json"
         private const val KEY_CACHE_VERSION = "web_cache_ver"
         private const val KEY_NOTIF_PROMPTED = "notif_perm_prompted"
-        private const val CACHE_VERSION = 45
+        private const val CACHE_VERSION = 46
     }
 }

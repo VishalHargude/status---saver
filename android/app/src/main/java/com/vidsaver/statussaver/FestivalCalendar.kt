@@ -249,20 +249,6 @@ object FestivalCalendar {
         accentColor = Color.parseColor("#FEF08A")
     )
 
-    private val eidUlFitr = FestivalWish(
-        id = "eid_ul_fitr",
-        title = "🌙 ईद मुबारक! Eid-ul-Fitr Mubarak ✨",
-        subtitle = "तुम्हाला व तुमच्या परिवाराला ईदच्या मनःपूर्वक शुभेच्छा! May this Eid bring peace, happiness & blessings.",
-        cardBadge = "🌙 EID MUBARAK ✨",
-        cardHeadline = "ईद मुबारक! Eid Mubarak!",
-        cardWishMarathi = "प्रेम, शांतता आणि आनंद सदैव तुमच्या सोबत राहो",
-        cardWishEnglish = "Wishing you & your loved ones a blessed Eid!",
-        gradientStart = Color.parseColor("#064E3B"),
-        gradientMid = Color.parseColor("#047857"),
-        gradientEnd = Color.parseColor("#065F46"),
-        accentColor = Color.parseColor("#FDE68A")
-    )
-
     private val akshayaTritiya = FestivalWish(
         id = "akshaya_tritiya",
         title = "✨ अक्षय्य तृतीयेच्या हार्दिक शुभेच्छा!",
@@ -275,20 +261,6 @@ object FestivalCalendar {
         gradientMid = Color.parseColor("#D97706"),
         gradientEnd = Color.parseColor("#B45309"),
         accentColor = Color.parseColor("#FEF9C3")
-    )
-
-    private val eidUlAdha = FestivalWish(
-        id = "eid_ul_adha",
-        title = "🌙 बकरी ईद मुबारक! Eid-ul-Adha Mubarak ✨",
-        subtitle = "तुम्हाला व तुमच्या परिवाराला ईद-उल-अजहाच्या हार्दिक शुभेच्छा! Wishing you joy, peace & harmony.",
-        cardBadge = "🌙 EID-UL-ADHA MUBARAK ✨",
-        cardHeadline = "ईद-उल-अजहा मुबारक!",
-        cardWishMarathi = "सुख, शांती आणि समृद्धीच्या हार्दिक शुभेच्छा",
-        cardWishEnglish = "May blessings & happiness fill your celebrations!",
-        gradientStart = Color.parseColor("#064E3B"),
-        gradientMid = Color.parseColor("#0F766E"),
-        gradientEnd = Color.parseColor("#115E59"),
-        accentColor = Color.parseColor("#FDE68A")
     )
 
     private val ashadhiEkadashi = FestivalWish(
@@ -465,10 +437,8 @@ object FestivalCalendar {
         "2025-02-26" to mahashivratri,
         "2025-03-14" to holi,
         "2025-03-30" to gudhiPadwa,
-        "2025-03-31" to eidUlFitr,
         "2025-04-06" to ramNavami,
         "2025-04-30" to akshayaTritiya,
-        "2025-06-07" to eidUlAdha,
         "2025-07-06" to ashadhiEkadashi,
         "2025-07-10" to guruPurnima,
         "2025-07-29" to nagPanchami,
@@ -485,10 +455,8 @@ object FestivalCalendar {
         "2026-02-15" to mahashivratri,
         "2026-03-04" to holi,
         "2026-03-19" to gudhiPadwa,
-        "2026-03-20" to eidUlFitr,
         "2026-03-26" to ramNavami,
         "2026-04-19" to akshayaTritiya,
-        "2026-05-27" to eidUlAdha,
         "2026-07-25" to ashadhiEkadashi,
         "2026-07-29" to guruPurnima,
         "2026-08-17" to nagPanchami,
@@ -504,11 +472,9 @@ object FestivalCalendar {
         // 2027
         "2027-03-06" to mahashivratri,
         "2027-03-22" to holi,
-        "2027-03-10" to eidUlFitr,
         "2027-04-07" to gudhiPadwa,
         "2027-04-15" to ramNavami,
         "2027-05-09" to akshayaTritiya,
-        "2027-05-17" to eidUlAdha,
         "2027-07-14" to ashadhiEkadashi,
         "2027-07-18" to guruPurnima,
         "2027-08-06" to nagPanchami,
@@ -523,12 +489,10 @@ object FestivalCalendar {
         "2027-11-10" to tulsiVivah,
         // 2028
         "2028-02-23" to mahashivratri,
-        "2028-02-27" to eidUlFitr,
         "2028-03-11" to holi,
         "2028-03-27" to gudhiPadwa,
         "2028-04-03" to ramNavami,
         "2028-04-27" to akshayaTritiya,
-        "2028-05-05" to eidUlAdha,
         "2028-07-03" to ashadhiEkadashi,
         "2028-07-06" to guruPurnima,
         "2028-07-26" to nagPanchami,
