@@ -87,6 +87,32 @@ object FestivalCalendar {
             gradientEnd = Color.parseColor("#B45309"),
             accentColor = Color.parseColor("#FDE047")
         ),
+        "03-08" to FestivalWish(
+            id = "womens_day",
+            title = "💐 जागतिक महिला दिनाच्या हार्दिक शुभेच्छा!",
+            subtitle = "प्रत्येक स्त्रीच्या जिद्दीला, प्रेमाला आणि कर्तृत्वाला सलाम! Happy International Women's Day!",
+            cardBadge = "💐 HAPPY WOMEN'S DAY 💐",
+            cardHeadline = "महिला दिनाच्या हार्दिक शुभेच्छा!",
+            cardWishMarathi = "स्त्री शक्तीला व तिच्या कर्तृत्वाला मानाचा सलाम!",
+            cardWishEnglish = "Celebrating Grace, Strength & Inspiration",
+            gradientStart = Color.parseColor("#831843"),
+            gradientMid = Color.parseColor("#DB2777"),
+            gradientEnd = Color.parseColor("#9333EA"),
+            accentColor = Color.parseColor("#FEF08A")
+        ),
+        "04-14" to FestivalWish(
+            id = "ambedkar_jayanti",
+            title = "💙 भारतरत्न डॉ. बाबासाहेब आंबेडकर जयंतीच्या शुभेच्छा!",
+            subtitle = "भारतीय संविधानाचे शिल्पकार महामानव डॉ. बाबासाहेब आंबेडकर यांना विनम्र अभिवादन! जय भीम!",
+            cardBadge = "💙 जय भीम · नमो बुद्धाय 💙",
+            cardHeadline = "डॉ. बाबासाहेब आंबेडकर जयंती!",
+            cardWishMarathi = "शिका, संघटित व्हा आणि संघर्ष करा! विनम्र अभिवादन",
+            cardWishEnglish = "Saluting the Architect of the Indian Constitution",
+            gradientStart = Color.parseColor("#0F172A"),
+            gradientMid = Color.parseColor("#1D4ED8"),
+            gradientEnd = Color.parseColor("#1E3A8A"),
+            accentColor = Color.parseColor("#FDE68A")
+        ),
         "05-01" to FestivalWish(
             id = "maharashtra_din",
             title = "🚩 महाराष्ट्र दिनाच्या हार्दिक शुभेच्छा!",
@@ -111,6 +137,45 @@ object FestivalCalendar {
             gradientStart = Color.parseColor("#EA580C"),
             gradientMid = Color.parseColor("#1D4ED8"),
             gradientEnd = Color.parseColor("#15803D"),
+            accentColor = Color.parseColor("#FEF08A")
+        ),
+        "09-05" to FestivalWish(
+            id = "teachers_day",
+            title = "📚 शिक्षक दिनाच्या हार्दिक शुभेच्छा! Happy Teachers' Day",
+            subtitle = "ज्ञानदानाचे पवित्र कार्य करणाऱ्या सर्व गुरूंना आणि शिक्षकांना विनम्र प्रणाम!",
+            cardBadge = "📚 HAPPY TEACHERS' DAY 🙏",
+            cardHeadline = "शिक्षक दिनाच्या हार्दिक शुभेच्छा!",
+            cardWishMarathi = "आयुष्याला दिशा देणाऱ्या सर्व शिक्षकांना सलाम!",
+            cardWishEnglish = "Thank You for Guiding & Inspiring Every Step",
+            gradientStart = Color.parseColor("#78350F"),
+            gradientMid = Color.parseColor("#D97706"),
+            gradientEnd = Color.parseColor("#9A3412"),
+            accentColor = Color.parseColor("#FEF9C3")
+        ),
+        "10-02" to FestivalWish(
+            id = "gandhi_jayanti",
+            title = "🇮🇳 महात्मा गांधी जयंतीनिमित्त विनम्र अभिवादन!",
+            subtitle = "सत्य आणि अहिंसेचा संदेश देणाऱ्या राष्ट्रपिता महात्मा गांधी यांना कोटि कोटि प्रणाम!",
+            cardBadge = "🇮🇳 सत्यमेव जयते 🇮🇳",
+            cardHeadline = "गांधी जयंतीनिमित्त अभिवादन!",
+            cardWishMarathi = "सत्य, अहिंसा आणि शांततेचा संदेश जपूया",
+            cardWishEnglish = "Remembering Bapu on Gandhi Jayanti",
+            gradientStart = Color.parseColor("#C2410C"),
+            gradientMid = Color.parseColor("#0F766E"),
+            gradientEnd = Color.parseColor("#15803D"),
+            accentColor = Color.parseColor("#FEF08A")
+        ),
+        "11-14" to FestivalWish(
+            id = "childrens_day",
+            title = "🎈 बालदिनाच्या गोड शुभेच्छा! Happy Children's Day!",
+            subtitle = "निरागस हास्य आणि बालपणाचा आनंद सदैव जपून ठेवा! सर्व मुलांना बालदिनाच्या खूप खूप शुभेच्छा!",
+            cardBadge = "🎈 HAPPY CHILDREN'S DAY ✨",
+            cardHeadline = "बालदिनाच्या गोड शुभेच्छा!",
+            cardWishMarathi = "मनातील निरागसता आणि आनंद सदैव फुलत राहो!",
+            cardWishEnglish = "Wishing Every Child Joy, Dreams & Bright Smiles",
+            gradientStart = Color.parseColor("#1D4ED8"),
+            gradientMid = Color.parseColor("#7C3AED"),
+            gradientEnd = Color.parseColor("#EA580C"),
             accentColor = Color.parseColor("#FEF08A")
         ),
         "12-25" to FestivalWish(

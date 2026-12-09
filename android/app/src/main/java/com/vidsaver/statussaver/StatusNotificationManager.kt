@@ -311,11 +311,8 @@ object StatusNotificationManager {
     private fun postUnseenStatusNotification(context: Context, scan: UnseenScanResult): Boolean {
         return try {
             val count = scan.totalUnseen
-            val title = if (count == 1) {
-                "🔥 Don't miss 1 unseen status!"
-            } else {
-                "🔥 Don't miss $count unseen statuses!"
-            }
+            val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+            val variant = ((System.currentTimeMillis() / 1000L) % 2L).toInt()
 
             val parts = ArrayList<String>(3)
             if (scan.photos > 0) parts.add("${scan.photos} ${if (scan.photos == 1) "Photo" else "Photos"}")
@@ -323,8 +320,23 @@ object StatusNotificationManager {
             if (scan.stickers > 0) parts.add("${scan.stickers} ${if (scan.stickers == 1) "Sticker" else "Stickers"}")
             val breakdown = if (parts.isNotEmpty()) parts.joinToString(" • ") else "$count new statuses"
 
-            val shortText = "$breakdown waiting — save before they vanish in 24 hrs!"
-            val expandedText = "$breakdown — तुम्ही अजून हे स्टेटस पाहिले नाहीत! २४ तासांत ते गायब होण्यापूर्वी आता पहा आणि सेव्ह करा."
+            val title = when {
+                count == 1 -> "🔥 १ नवीन स्टेटस तुमची वाट पाहत आहे!"
+                hour < 12 && variant == 0 -> "☀️ सुप्रभात! $count नवीन स्टेटस पाहायचे राहिलेत"
+                hour < 12 -> "🔥 Don't miss $count fresh statuses today!"
+                hour in 12..16 && scan.videos >= 2 && variant == 0 ->
+                    "🎬 मित्रांनी ${scan.videos} नवीन व्हिडिओ स्टेटस टाकलेत!"
+                hour in 12..16 -> "👀 मित्रांनी $count नवीन स्टेटस टाकलेत — लगेच पहा!"
+                variant == 0 -> "⏳ $count स्टेटस २४ तासांत गायब होतील — आत्ताच पहा!"
+                else -> "✨ आजचे $count खास स्टेटस पाहायचे राहिलेत!"
+            }
+
+            val shortText = when (variant) {
+                0 -> "$breakdown • गायब होण्यापूर्वी HD मध्ये सेव्ह करा!"
+                else -> "$breakdown waiting — tap to view & save before 24h!"
+            }
+            val expandedText =
+                "$breakdown — तुम्ही अजून हे स्टेटस पाहिले नाहीत! २४ तासांत ते गायब होण्यापूर्वी आता उघडा, HD मध्ये सेव्ह करा किंवा शेअर करा."
 
             val previewBitmap = scan.newestImageUri?.let { decodeSmallPreviewBitmap(context, it) }
 
