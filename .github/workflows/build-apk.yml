@@ -44,19 +44,47 @@ jobs:
           CLEAN_KEY_ALIAS="$(printf '%s' "$SECRET_KEY_ALIAS" | sed 's/^RELEASE_KEY_ALIAS=//' | tr -d '\r\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
           CLEAN_KEY_PASS="$(printf '%s' "$SECRET_KEY_PASS" | sed 's/^RELEASE_KEY_PASSWORD=//' | tr -d '\r\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
 
+          SECRET_KEYSTORE_VALID="false"
           if [ -n "$CLEAN_B64" ] && [ -n "$CLEAN_STORE_PASS" ]; then
-            printf '%s' "$CLEAN_B64" | base64 -d > "$KEYSTORE_FILE"
-            STORE_PASS="$CLEAN_STORE_PASS"
-            KEY_ALIAS="${CLEAN_KEY_ALIAS:-statussaver}"
-            KEY_PASS="${CLEAN_KEY_PASS:-$CLEAN_STORE_PASS}"
+            if printf '%s' "$CLEAN_B64" | base64 -d > "$KEYSTORE_FILE" 2>/dev/null && [ -s "$KEYSTORE_FILE" ]; then
+              WORKING_PASS=""
+              if keytool -list -keystore "$KEYSTORE_FILE" -storepass "$CLEAN_STORE_PASS" >/dev/null 2>&1; then
+                WORKING_PASS="$CLEAN_STORE_PASS"
+              elif [ -n "$CLEAN_KEY_PASS" ] && keytool -list -keystore "$KEYSTORE_FILE" -storepass "$CLEAN_KEY_PASS" >/dev/null 2>&1; then
+                WORKING_PASS="$CLEAN_KEY_PASS"
+              fi
 
-            # Auto-detect the real alias inside the keystore if secret alias has a mismatch
-            DETECTED_ALIAS="$(keytool -list -keystore "$KEYSTORE_FILE" -storepass "$STORE_PASS" 2>/dev/null | grep -i 'PrivateKeyEntry' | head -n 1 | cut -d',' -f1 | tr -d '\r\n' || true)"
-            if [ -n "$DETECTED_ALIAS" ]; then
-              KEY_ALIAS="$DETECTED_ALIAS"
+              if [ -n "$WORKING_PASS" ]; then
+                STORE_PASS="$WORKING_PASS"
+                KEY_ALIAS="${CLEAN_KEY_ALIAS:-statussaver}"
+                DETECTED_ALIAS="$(keytool -list -keystore "$KEYSTORE_FILE" -storepass "$STORE_PASS" 2>/dev/null | grep -i 'PrivateKeyEntry' | head -n 1 | cut -d',' -f1 | tr -d '\r\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' || true)"
+                if [ -n "$DETECTED_ALIAS" ]; then
+                  KEY_ALIAS="$DETECTED_ALIAS"
+                fi
+
+                # Actually test unlocking the private key (exact check Gradle packageRelease performs)
+                rm -f "$RUNNER_TEMP/verify-key.p12"
+                if [ -n "$CLEAN_KEY_PASS" ] && keytool -importkeystore \
+                  -srckeystore "$KEYSTORE_FILE" -srcstorepass "$STORE_PASS" -srcalias "$KEY_ALIAS" -srckeypass "$CLEAN_KEY_PASS" \
+                  -destkeystore "$RUNNER_TEMP/verify-key.p12" -deststoretype PKCS12 -deststorepass "$STORE_PASS" -noprompt >/dev/null 2>&1; then
+                  KEY_PASS="$CLEAN_KEY_PASS"
+                  SECRET_KEYSTORE_VALID="true"
+                elif keytool -importkeystore \
+                  -srckeystore "$KEYSTORE_FILE" -srcstorepass "$STORE_PASS" -srcalias "$KEY_ALIAS" -srckeypass "$STORE_PASS" \
+                  -destkeystore "$RUNNER_TEMP/verify-key.p12" -deststoretype PKCS12 -deststorepass "$STORE_PASS" -noprompt >/dev/null 2>&1; then
+                  KEY_PASS="$STORE_PASS"
+                  SECRET_KEYSTORE_VALID="true"
+                fi
+                rm -f "$RUNNER_TEMP/verify-key.p12"
+              fi
             fi
+          fi
+
+          if [ "$SECRET_KEYSTORE_VALID" = "true" ]; then
             echo "generated=false" >> "$GITHUB_OUTPUT"
           else
+            echo "::warning::Saved GitHub signing secrets could not unlock the keystore; generating a fresh valid signing bundle."
+            rm -f "$KEYSTORE_FILE" "$RUNNER_TEMP/upload_certificate.pem"
             STORE_PASS="$(openssl rand -hex 16)"
             KEY_PASS="$STORE_PASS"
             KEY_ALIAS="statussaver"
