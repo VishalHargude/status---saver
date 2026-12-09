@@ -42,6 +42,10 @@ declare global {
       setInlineAdSlots?: (headerHeightCss: number, dpr: number, slotsJson: string) => void;
       setInlineAdsSuppressed?: (suppressed: boolean) => void;
       onWebScroll?: (scrollYCss: number, dpr: number) => void;
+      getNotificationPrefsJson?: () => string;
+      requestNotificationPermission?: () => void;
+      setNotificationPrefs?: (unseenEnabled: boolean, festivalEnabled: boolean) => void;
+      sendPreviewNotification?: (kind: 'status' | 'festival') => boolean;
     };
     __nativeAdMobBannerLoaded?: boolean;
     __nativeAdMobInlineLoaded?: boolean;

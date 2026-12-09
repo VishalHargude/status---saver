@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Bell,
   Check,
   Clapperboard,
   Copy,
@@ -44,6 +45,7 @@ import { StatusCard } from './components/StatusCard';
 import { StatusViewerModal } from './components/StatusViewerModal';
 import { AboutUsModal } from './components/AboutUsModal';
 import { ContactUsModal } from './components/ContactUsModal';
+import { NotificationsModal } from './components/NotificationsModal';
 import { LanguagePicker } from './components/LanguagePicker';
 import { ExitAdModal } from './components/ExitAdModal';
 import { RevisitAdModal } from './components/RevisitAdModal';
@@ -51,6 +53,7 @@ import { PWAInstallButton } from './components/PWAInstallButton';
 import { AdSenseSlot } from './components/AdSenseSlot';
 import { ADSENSE_SLOTS, ensureAdSenseScriptLoaded } from './lib/adsense';
 import { getAdCreative } from './data/adCreatives';
+import { getTodayFestival } from './data/festivals';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
 import { useLanguage } from './i18n/LanguageContext';
 import { getContactCopy } from './i18n/contactTopics';
@@ -142,12 +145,23 @@ export default function App() {
   const [showLanguagePicker, setShowLanguagePicker] = useState(false);
   const [showAbout, setShowAbout] = useState(false);
   const [showContactUs, setShowContactUs] = useState(false);
+  const [showNotifications, setShowNotifications] = useState(false);
   const [showShareAppModal, setShowShareAppModal] = useState(false);
   const [showExitModal, setShowExitModal] = useState(false);
   const [showFullPageAd, setShowFullPageAd] = useState(false);
   const [isNativeAdOpen, setIsNativeAdOpen] = useState(false);
   const [exitedScreen, setExitedScreen] = useState(false);
   const [adSeed, setAdSeed] = useState<number>(0);
+  const todayFestival = useMemo(() => getTodayFestival(), []);
+  const [festivalDismissed, setFestivalDismissed] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    try {
+      const todayKey = new Date().toISOString().slice(0, 10);
+      return sessionStorage.getItem('festival_banner_dismissed') === todayKey;
+    } catch {
+      return false;
+    }
+  });
   const [nativeBannerVisible, setNativeBannerVisible] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
     const bridge = window.AndroidStatusBridge;
@@ -214,6 +228,7 @@ export default function App() {
     showExitModal ||
     showAbout ||
     showContactUs ||
+    showNotifications ||
     showLanguagePicker ||
     showShareAppModal ||
     exitedScreen ||
@@ -232,6 +247,7 @@ export default function App() {
         showExitModal ||
         showAbout ||
         showContactUs ||
+        showNotifications ||
         showLanguagePicker ||
         showShareAppModal ||
         exitedScreen
@@ -243,6 +259,7 @@ export default function App() {
     showExitModal,
     showAbout,
     showContactUs,
+    showNotifications,
     showLanguagePicker,
     showShareAppModal,
     exitedScreen,
@@ -634,6 +651,7 @@ export default function App() {
     showLanguagePicker,
     showAbout,
     showContactUs,
+    showNotifications,
     showShareAppModal,
     showPermissionPrompt,
     showExitModal,
@@ -646,6 +664,7 @@ export default function App() {
     showLanguagePicker,
     showAbout,
     showContactUs,
+    showNotifications,
     showShareAppModal,
     showPermissionPrompt,
     showExitModal,
@@ -675,6 +694,10 @@ export default function App() {
       }
       if (s.showShareAppModal) {
         setShowShareAppModal(false);
+        return true;
+      }
+      if (s.showNotifications) {
+        setShowNotifications(false);
         return true;
       }
       if (s.showContactUs) {
@@ -1489,9 +1512,30 @@ export default function App() {
                       onClick={() => {
                         playActionConfirmSound();
                         setMenuOpen(false);
+                        setShowNotifications(true);
+                      }}
+                      style={{ animationDelay: '45ms' }}
+                      className="animate-menu-item flex w-full items-center gap-2.5 px-4 py-2 text-left text-[13.5px] font-semibold hover:bg-[#FFF5EC] active:scale-[0.98] transition-all cursor-pointer"
+                    >
+                      <Bell className="h-4 w-4 text-[#EA580C] shrink-0" />
+                      <span className="leading-[1.5] py-0.5 overflow-x-clip whitespace-nowrap text-ellipsis">
+                        {langCode === 'mr'
+                          ? 'नोटिफिकेशन्स'
+                          : langCode === 'hi'
+                            ? 'नोटिफिकेशन'
+                            : 'Notifications'}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        playActionConfirmSound();
+                        setMenuOpen(false);
                         setShowContactUs(true);
                       }}
-                      style={{ animationDelay: '55ms' }}
+                      style={{ animationDelay: '70ms' }}
                       className="animate-menu-item flex w-full items-center gap-2.5 px-4 py-2 text-left text-[13.5px] font-semibold hover:bg-[#FFF5EC] active:scale-[0.98] transition-all cursor-pointer"
                     >
                       <Mail className="h-4 w-4 text-[#EA580C] shrink-0" />
@@ -1506,7 +1550,7 @@ export default function App() {
                         setMenuOpen(false);
                         setShowAbout(true);
                       }}
-                      style={{ animationDelay: '90ms' }}
+                      style={{ animationDelay: '95ms' }}
                       className="animate-menu-item flex w-full items-center gap-2.5 px-4 py-2 text-left text-[13.5px] font-semibold hover:bg-[#FFF5EC] active:scale-[0.98] transition-all cursor-pointer"
                     >
                       <Info className="h-4 w-4 text-[#EA580C] shrink-0" />
@@ -1642,6 +1686,41 @@ export default function App() {
               return (
                 <main key={tabKey} className={`w-full min-h-[65vh] ${slideAnimClass}`}>
                   <div className="mx-auto w-full max-w-6xl px-1.5 sm:px-3 py-2 sm:py-3 pb-[72px]">
+                    {/* Automatic Festival Greeting Card on Indian & Maharashtra Festival Days */}
+                    {todayFestival && !festivalDismissed && galleryMounted && (
+                      <div
+                        className={`relative mb-3 overflow-hidden rounded-2xl bg-gradient-to-r ${todayFestival.gradientClass} px-4 py-3.5 text-center text-white shadow-md ring-1 ring-amber-300/45`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setFestivalDismissed(true);
+                            try {
+                              sessionStorage.setItem(
+                                'festival_banner_dismissed',
+                                new Date().toISOString().slice(0, 10)
+                              );
+                            } catch {
+                              // ignore
+                            }
+                          }}
+                          aria-label="Dismiss greeting"
+                          className="absolute right-2.5 top-2.5 flex h-7 w-7 items-center justify-center rounded-full bg-black/25 text-white/90 hover:bg-black/40 transition-colors cursor-pointer"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                        <p className="text-[11px] font-bold tracking-wider text-amber-200">
+                          {todayFestival.badge}
+                        </p>
+                        <h2 className="mt-1 text-base sm:text-lg font-extrabold leading-snug">
+                          {todayFestival.headline}
+                        </h2>
+                        <p className="mt-0.5 text-xs sm:text-sm font-medium text-amber-100">
+                          {todayFestival.wishMarathi}
+                        </p>
+                      </div>
+                    )}
+
                     {!galleryMounted ? (
                       <div className="min-h-[60vh]" aria-hidden="true" />
                     ) : tabItems.length === 0 ? (
@@ -2075,6 +2154,14 @@ export default function App() {
       {showContactUs && (
         <ContactUsModal
           onClose={() => setShowContactUs(false)}
+          onNotify={showToast}
+        />
+      )}
+
+      {/* Smart Notifications & Festival Wishes Modal */}
+      {showNotifications && (
+        <NotificationsModal
+          onClose={() => setShowNotifications(false)}
           onNotify={showToast}
         />
       )}

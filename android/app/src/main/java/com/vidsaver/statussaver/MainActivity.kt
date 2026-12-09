@@ -1,5 +1,6 @@
 package com.vidsaver.statussaver
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.content.ClipData
 import android.content.ContentValues
@@ -19,6 +20,7 @@ import android.os.Environment
 import android.os.storage.StorageManager
 import android.provider.DocumentsContract
 import android.provider.MediaStore
+import android.provider.Settings
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -136,6 +138,7 @@ class MainActivity : AppCompatActivity() {
     private var appStartedAtMs: Long = 0L
     private var leftAppAtMs: Long = 0L
     private var isPickingFolder: Boolean = false
+    private var isRequestingNotificationPermission: Boolean = false
     private var hasAutoPromptedFolder: Boolean = false
     private var pendingPermissionFeedback: String? = null
     private var usedFallbackUrl: Boolean = false
@@ -195,10 +198,26 @@ class MainActivity : AppCompatActivity() {
             pendingPermissionFeedback = null
             notifyFolderPermissionResult(true, "granted")
             pushStatusesAsync(force = true)
+            maybePromptNotificationPermissionOnce(1200L)
         } catch (_: Exception) {
             pendingPermissionFeedback = "failed"
             notifyFolderPermissionResult(false, "failed")
         }
+    }
+
+    private val notificationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        isRequestingNotificationPermission = false
+        leftAppAtMs = 0L
+        appStartedAtMs = System.currentTimeMillis()
+        if (granted) {
+            StatusNotificationManager.schedulePeriodicChecks(applicationContext)
+            ioExecutor.execute {
+                StatusNotificationManager.checkTodayFestivalOnLaunch(applicationContext)
+            }
+        }
+        notifyWebNotificationPrefs()
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -356,6 +375,92 @@ class MainActivity : AppCompatActivity() {
                     openWhatsAppStatusesPermission()
                 }
             }, 350L)
+        } else {
+            maybePromptNotificationPermissionOnce(4200L)
+        }
+
+        // Schedule battery-friendly unseen status & festival greeting notifications
+        StatusNotificationManager.recordAppOpened(applicationContext)
+        StatusNotificationManager.schedulePeriodicChecks(applicationContext)
+        rootLayout.postDelayed({
+            if (!isFinishing && !isDestroyed) {
+                ioExecutor.execute {
+                    StatusNotificationManager.checkTodayFestivalOnLaunch(applicationContext)
+                }
+            }
+        }, 2500L)
+    }
+
+    private fun maybePromptNotificationPermissionOnce(delayMs: Long) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        if (StatusNotificationManager.hasNotificationPermission(this)) return
+        if (prefs.getBoolean(KEY_NOTIF_PROMPTED, false)) return
+        rootLayout.postDelayed({
+            if (
+                !isFinishing &&
+                !isDestroyed &&
+                !isPickingFolder &&
+                !isRequestingNotificationPermission &&
+                !StatusNotificationManager.hasNotificationPermission(this) &&
+                !prefs.getBoolean(KEY_NOTIF_PROMPTED, false)
+            ) {
+                prefs.edit().putBoolean(KEY_NOTIF_PROMPTED, true).apply()
+                requestNotificationPermissionNatively(openSettingsIfDenied = false)
+            }
+        }, delayMs)
+    }
+
+    private fun requestNotificationPermissionNatively(openSettingsIfDenied: Boolean) {
+        if (isFinishing || isDestroyed) return
+        if (StatusNotificationManager.hasNotificationPermission(this)) {
+            StatusNotificationManager.schedulePeriodicChecks(applicationContext)
+            notifyWebNotificationPrefs()
+            return
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val alreadyPrompted = prefs.getBoolean(KEY_NOTIF_PROMPTED, false)
+            val canShowRationale = shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS)
+            if (openSettingsIfDenied && alreadyPrompted && !canShowRationale) {
+                openAppNotificationSettings()
+                return
+            }
+            prefs.edit().putBoolean(KEY_NOTIF_PROMPTED, true).apply()
+            isRequestingNotificationPermission = true
+            try {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            } catch (_: Exception) {
+                isRequestingNotificationPermission = false
+                if (openSettingsIfDenied) openAppNotificationSettings()
+            }
+        } else if (openSettingsIfDenied) {
+            openAppNotificationSettings()
+        }
+    }
+
+    private fun openAppNotificationSettings() {
+        try {
+            val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                    putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+                }
+            } else {
+                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                    data = Uri.fromParts("package", packageName, null)
+                }
+            }
+            startActivity(intent)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun notifyWebNotificationPrefs() {
+        if (!::webView.isInitialized) return
+        val json = StatusNotificationManager.getPrefsJson(applicationContext)
+        webView.post {
+            webView.evaluateJavascript(
+                "window.dispatchEvent(new CustomEvent('native-notification-prefs',{detail:$json}));",
+                null
+            )
         }
     }
 
@@ -582,8 +687,12 @@ class MainActivity : AppCompatActivity() {
         val leftAt = leftAppAtMs
         leftAppAtMs = 0L
 
-        if (isPickingFolder) {
+        StatusNotificationManager.recordAppOpened(applicationContext)
+        notifyWebNotificationPrefs()
+
+        if (isPickingFolder || isRequestingNotificationPermission) {
             isPickingFolder = false
+            isRequestingNotificationPermission = false
             appStartedAtMs = System.currentTimeMillis()
             return
         }
@@ -1479,6 +1588,7 @@ class MainActivity : AppCompatActivity() {
                 if (changed) {
                     prefs.edit().putString(KEY_LAST_STATUSES_JSON, json).apply()
                 }
+                StatusNotificationManager.markStatusesSeen(applicationContext, json)
                 if (!force && !changed) return@execute
                 lastPushedStatusesJson = json
                 runOnUiThread {
@@ -2613,6 +2723,32 @@ class MainActivity : AppCompatActivity() {
         fun onWebScroll(scrollYCss: Float, dpr: Float) {
             // No-op: zero scroll-time JNI overhead
         }
+
+        @JavascriptInterface
+        fun getNotificationPrefsJson(): String {
+            if (!isTrustedOriginLoaded) return "{}"
+            return StatusNotificationManager.getPrefsJson(applicationContext)
+        }
+
+        @JavascriptInterface
+        fun requestNotificationPermission() {
+            if (!isTrustedOriginLoaded) return
+            runOnUiThread { requestNotificationPermissionNatively(openSettingsIfDenied = true) }
+        }
+
+        @JavascriptInterface
+        fun setNotificationPrefs(unseenEnabled: Boolean, festivalEnabled: Boolean) {
+            if (!isTrustedOriginLoaded) return
+            StatusNotificationManager.setPreferences(applicationContext, unseenEnabled, festivalEnabled)
+            notifyWebNotificationPrefs()
+        }
+
+        @JavascriptInterface
+        fun sendPreviewNotification(kind: String): Boolean {
+            if (!isTrustedOriginLoaded) return false
+            val safeKind = if (kind == "festival") "festival" else "status"
+            return StatusNotificationManager.sendPreviewNotification(applicationContext, safeKind)
+        }
     }
 
     companion object {
@@ -2623,6 +2759,7 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_TREE_URI = "wa_tree_uri"
         private const val KEY_LAST_STATUSES_JSON = "wa_last_statuses_json"
         private const val KEY_CACHE_VERSION = "web_cache_ver"
-        private const val CACHE_VERSION = 44
+        private const val KEY_NOTIF_PROMPTED = "notif_perm_prompted"
+        private const val CACHE_VERSION = 45
     }
 }

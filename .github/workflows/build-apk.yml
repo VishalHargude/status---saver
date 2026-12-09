@@ -75,6 +75,12 @@ jobs:
             echo "generated=true" >> "$GITHUB_OUTPUT"
           fi
 
+          keytool -export -rfc \
+            -keystore "$KEYSTORE_FILE" \
+            -alias "$KEY_ALIAS" \
+            -storepass "$STORE_PASS" \
+            -file "$RUNNER_TEMP/upload_certificate.pem" > /dev/null 2>&1
+
           echo "::add-mask::$STORE_PASS"
           echo "::add-mask::$KEY_PASS"
           echo "SIGNING_KEYSTORE_PATH=$KEYSTORE_FILE" >> "$GITHUB_ENV"
@@ -109,6 +115,12 @@ jobs:
         with:
           name: Status-Saver-PlayStore-AAB
           path: Status-Saver-Release.aab
+
+      - name: Upload Play Store Upload Certificate PEM (For Upload Key Reset)
+        uses: actions/upload-artifact@v4
+        with:
+          name: PlayStore-Upload-Certificate-PEM
+          path: ${{ runner.temp }}/upload_certificate.pem
 
       - name: Upload Generated Signing Key Bundle (Save Safely for Future Store Updates)
         if: steps.signing.outputs.generated == 'true'
