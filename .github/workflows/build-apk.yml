@@ -39,11 +39,22 @@ jobs:
           SECRET_KEY_PASS: ${{ secrets.RELEASE_KEY_PASSWORD }}
         run: |
           KEYSTORE_FILE="$RUNNER_TEMP/status-saver-release.jks"
-          if [ -n "$SECRET_KEYSTORE_B64" ] && [ -n "$SECRET_STORE_PASS" ]; then
-            echo "$SECRET_KEYSTORE_B64" | base64 -d > "$KEYSTORE_FILE"
-            STORE_PASS="$SECRET_STORE_PASS"
-            KEY_ALIAS="${SECRET_KEY_ALIAS:-statussaver}"
-            KEY_PASS="${SECRET_KEY_PASS:-$SECRET_STORE_PASS}"
+          CLEAN_B64="$(printf '%s' "$SECRET_KEYSTORE_B64" | sed 's/^RELEASE_KEYSTORE_BASE64=//' | tr -d '[:space:]')"
+          CLEAN_STORE_PASS="$(printf '%s' "$SECRET_STORE_PASS" | sed 's/^RELEASE_STORE_PASSWORD=//' | tr -d '\r\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+          CLEAN_KEY_ALIAS="$(printf '%s' "$SECRET_KEY_ALIAS" | sed 's/^RELEASE_KEY_ALIAS=//' | tr -d '\r\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+          CLEAN_KEY_PASS="$(printf '%s' "$SECRET_KEY_PASS" | sed 's/^RELEASE_KEY_PASSWORD=//' | tr -d '\r\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+
+          if [ -n "$CLEAN_B64" ] && [ -n "$CLEAN_STORE_PASS" ]; then
+            printf '%s' "$CLEAN_B64" | base64 -d > "$KEYSTORE_FILE"
+            STORE_PASS="$CLEAN_STORE_PASS"
+            KEY_ALIAS="${CLEAN_KEY_ALIAS:-statussaver}"
+            KEY_PASS="${CLEAN_KEY_PASS:-$CLEAN_STORE_PASS}"
+
+            # Auto-detect the real alias inside the keystore if secret alias has a mismatch
+            DETECTED_ALIAS="$(keytool -list -keystore "$KEYSTORE_FILE" -storepass "$STORE_PASS" 2>/dev/null | grep -i 'PrivateKeyEntry' | head -n 1 | cut -d',' -f1 | tr -d '\r\n' || true)"
+            if [ -n "$DETECTED_ALIAS" ]; then
+              KEY_ALIAS="$DETECTED_ALIAS"
+            fi
             echo "generated=false" >> "$GITHUB_OUTPUT"
           else
             STORE_PASS="$(openssl rand -hex 16)"
@@ -75,11 +86,11 @@ jobs:
             echo "generated=true" >> "$GITHUB_OUTPUT"
           fi
 
-          keytool -export -rfc \
+          keytool -exportcert -rfc \
             -keystore "$KEYSTORE_FILE" \
             -alias "$KEY_ALIAS" \
             -storepass "$STORE_PASS" \
-            -file "$RUNNER_TEMP/upload_certificate.pem" > /dev/null 2>&1
+            -file "$RUNNER_TEMP/upload_certificate.pem" || true
 
           echo "::add-mask::$STORE_PASS"
           echo "::add-mask::$KEY_PASS"
@@ -121,6 +132,7 @@ jobs:
         with:
           name: PlayStore-Upload-Certificate-PEM
           path: ${{ runner.temp }}/upload_certificate.pem
+          if-no-files-found: ignore
 
       - name: Upload Generated Signing Key Bundle (Save Safely for Future Store Updates)
         if: steps.signing.outputs.generated == 'true'
