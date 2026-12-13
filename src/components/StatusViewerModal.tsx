@@ -734,9 +734,9 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
       );
     }
 
-    // UNIFIED ZERO-FLICKER IMAGE SLIDE: identical DOM tree across prev/curr/next so React NEVER unmounts
-    // or flashes the image when swiping side-to-side! viewerUrl is HD-optimized (<=1440px, ~120KB).
-    const displayUrl = slide.viewerUrl || slide.previewUrl;
+    // UNIFIED ZERO-FLICKER IMAGE SLIDE: render 100% untouched original WhatsApp bytes (slide.previewUrl)
+    // so clarity & colors match WhatsApp pixel-for-pixel even when zoomed 4x!
+    const displayUrl = slide.previewUrl;
     const hasDistinctThumb = Boolean(slide.thumbUrl && slide.thumbUrl !== displayUrl);
     const fullReady = !hasDistinctThumb || loadedFullIds.has(slide.id);
 
@@ -756,8 +756,8 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
           className="relative flex h-full w-full items-center justify-center origin-center"
           style={{ backfaceVisibility: 'hidden' }}
         >
-          {/* Persistent RAM-cached thumbnail base layer — ALWAYS mounted so screen NEVER flashes black! */}
-          {hasDistinctThumb && (
+          {/* Temporary instant placeholder ONLY while original HD photo finishes decoding */}
+          {hasDistinctThumb && !fullReady && (
             <img
               src={slide.thumbUrl}
               alt=""
@@ -769,13 +769,14 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
               className="pointer-events-none absolute inset-0 h-full w-full object-contain"
             />
           )}
-          {/* Pre-decoded HD layer — already loaded on prev/next slides BEFORE swipe finishes = 0ms zero-flicker swap! */}
+          {/* 100% Original WhatsApp HD Image Layer */}
           <img
             src={displayUrl}
             alt=""
             draggable={false}
             loading="eager"
             decoding="async"
+            fetchPriority={isCenter ? 'high' : 'auto'}
             referrerPolicy="no-referrer"
             onLoad={() => markFullLoaded(slide.id)}
             onError={() => markFullLoaded(slide.id)}

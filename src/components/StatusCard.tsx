@@ -33,7 +33,18 @@ const StatusCardInner: React.FC<StatusCardProps> = ({
     };
   }, [item.id, item.thumbUrl, item.previewUrl]);
 
-  const primarySrc = item.thumbUrl || (!item.isRealVideo ? item.previewUrl : undefined);
+  // WhatsApp status photos & stickers are compact (~80KB-600KB): serve crisp original previewUrl directly
+  // so grid cards match WhatsApp clarity 1:1! Use HD viewer/thumb only for videos or giant >1.8MB raw files.
+  const useOriginalForGrid =
+    !item.isRealVideo &&
+    Boolean(item.previewUrl) &&
+    (!item.size || item.size <= 1_800_000);
+
+  const primarySrc = useOriginalForGrid
+    ? item.previewUrl
+    : !item.isRealVideo
+      ? item.viewerUrl || item.thumbUrl || item.previewUrl
+      : item.thumbUrl;
 
   let gridImageSrc: string | undefined;
   if (fallbackStage === 0) {
@@ -41,7 +52,9 @@ const StatusCardInner: React.FC<StatusCardProps> = ({
   } else if (fallbackStage === 1) {
     if (item.isRealVideo && item.thumbUrl) {
       gridImageSrc = `${item.thumbUrl}${item.thumbUrl.includes('?') ? '&' : '?'}r=1`;
-    } else if (!item.isRealVideo && item.previewUrl && item.previewUrl !== item.thumbUrl) {
+    } else if (!item.isRealVideo && item.thumbUrl && item.thumbUrl !== primarySrc) {
+      gridImageSrc = item.thumbUrl;
+    } else if (!item.isRealVideo && item.previewUrl && item.previewUrl !== primarySrc) {
       gridImageSrc = item.previewUrl;
     }
   }
@@ -54,7 +67,11 @@ const StatusCardInner: React.FC<StatusCardProps> = ({
           retryTimerRef.current = null;
           setFallbackStage(1);
         }, 600);
-      } else if (!item.isRealVideo && item.thumbUrl && item.previewUrl !== item.thumbUrl) {
+      } else if (
+        !item.isRealVideo &&
+        ((item.thumbUrl && item.thumbUrl !== primarySrc) ||
+          (item.previewUrl && item.previewUrl !== primarySrc))
+      ) {
         setFallbackStage(1);
       } else {
         setFallbackStage(2);

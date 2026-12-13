@@ -1687,7 +1687,7 @@ class MainActivity : AppCompatActivity() {
                 ?: return WebResourceResponse("text/plain", "UTF-8", 403, "Forbidden", noStoreHeaders, ByteArrayInputStream(ByteArray(0)))
 
             // Tier 2: Disk cache hit -> read into RAM cache once & return instant ByteArrayInputStream
-            val thumbDir = File(cacheDir, "status_thumbs_v4").apply { mkdirs() }
+            val thumbDir = File(cacheDir, "status_thumbs_v5").apply { mkdirs() }
             val cacheFile = File(thumbDir, "$cacheKey.jpg")
             if (cacheFile.exists() && cacheFile.length() > 128) {
                 val diskBytes = try {
@@ -1728,8 +1728,8 @@ class MainActivity : AppCompatActivity() {
             }
 
             if (bitmap != null) {
-                val baos = ByteArrayOutputStream(24 * 1024)
-                bitmap.compress(Bitmap.CompressFormat.JPEG, 76, baos)
+                val baos = ByteArrayOutputStream(48 * 1024)
+                bitmap.compress(Bitmap.CompressFormat.JPEG, 90, baos)
                 bitmap.recycle()
                 val jpegBytes = baos.toByteArray()
                 if (jpegBytes.size > 128) {
@@ -1815,24 +1815,24 @@ class MainActivity : AppCompatActivity() {
                 val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, bounds)
                 val maxSide = maxOf(bounds.outWidth, bounds.outHeight)
-                // If already <= 1440px and <= 500KB JPEG, serve directly with ZERO re-encode overhead!
-                if (maxSide in 1..1440 && rawBytes.size <= 512 * 1024) {
+                // Serve 100% untouched original WhatsApp HD bytes directly (ZERO re-encode or color loss!)
+                if (maxSide in 1..2560 && rawBytes.size <= 4 * 1024 * 1024) {
                     val mime = guessMimeFromUri(fileUri).takeIf { it.startsWith("image/") } ?: "image/jpeg"
                     viewerMemoryCache.put(cacheKey, rawBytes)
                     val directHeaders = headers + ("Content-Length" to rawBytes.size.toString())
                     return WebResourceResponse(mime, "UTF-8", 200, "OK", directHeaders, ByteArrayInputStream(rawBytes))
                 }
                 if (bounds.outWidth > 0 && bounds.outHeight > 0) {
-                    val sampleSize = calculateInSampleSize(bounds.outWidth, bounds.outHeight, 1280, 1440)
+                    val sampleSize = calculateInSampleSize(bounds.outWidth, bounds.outHeight, 1600, 2160)
                     val opts = BitmapFactory.Options().apply {
                         inSampleSize = sampleSize
-                        inPreferredConfig = Bitmap.Config.RGB_565
+                        inPreferredConfig = Bitmap.Config.ARGB_8888
                     }
                     val decoded = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, opts)
                     if (decoded != null) {
-                        val scaled = scaleDown(decoded, 1440)
-                        val baos = ByteArrayOutputStream(96 * 1024)
-                        scaled.compress(Bitmap.CompressFormat.JPEG, 88, baos)
+                        val scaled = scaleDown(decoded, 2160)
+                        val baos = ByteArrayOutputStream(192 * 1024)
+                        scaled.compress(Bitmap.CompressFormat.JPEG, 95, baos)
                         scaled.recycle()
                         val jpegBytes = baos.toByteArray()
                         if (jpegBytes.size > 128) {
@@ -1858,15 +1858,18 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun extractVideoThumbnail(fileUri: Uri): Bitmap? {
-        // 1. Try Android OS instant pre-cached document thumbnail first (~5ms, zero decoder lag!)
+        // 1. Try Android OS instant pre-cached document thumbnail first (~5ms, crisp HD size!)
         try {
             val sysThumb = DocumentsContract.getDocumentThumbnail(
                 contentResolver,
                 fileUri,
-                Point(300, 400),
+                Point(640, 854),
                 null
             )
-            if (sysThumb != null) return scaleDown(sysThumb, 300)
+            if (sysThumb != null && maxOf(sysThumb.width, sysThumb.height) >= 420) {
+                return scaleDown(sysThumb, 640)
+            }
+            sysThumb?.recycle()
         } catch (_: Exception) {
             // Fall through to MediaMetadataRetriever
         }
@@ -1886,8 +1889,8 @@ class MainActivity : AppCompatActivity() {
                         retriever.getScaledFrameAtTime(
                             0L,
                             MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
-                            300,
-                            400
+                            640,
+                            854
                         )
                     } catch (_: Exception) {
                         null
@@ -1917,7 +1920,7 @@ class MainActivity : AppCompatActivity() {
                         frame = BitmapFactory.decodeByteArray(artBytes, 0, artBytes.size)
                     }
                 }
-                frame?.let { scaleDown(it, 300) }
+                frame?.let { scaleDown(it, 640) }
             }
         } catch (_: Throwable) {
             null
@@ -1957,13 +1960,13 @@ class MainActivity : AppCompatActivity() {
                 val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, bounds)
                 if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-                val sampleSize = calculateInSampleSize(bounds.outWidth, bounds.outHeight, 260, 340)
+                val sampleSize = calculateInSampleSize(bounds.outWidth, bounds.outHeight, 540, 720)
                 val opts = BitmapFactory.Options().apply {
                     inSampleSize = sampleSize
-                    inPreferredConfig = Bitmap.Config.RGB_565
+                    inPreferredConfig = Bitmap.Config.ARGB_8888
                 }
                 return BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, opts)?.let {
-                    scaleDown(it, 320)
+                    scaleDown(it, 640)
                 }
             }
 
@@ -1971,13 +1974,13 @@ class MainActivity : AppCompatActivity() {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             contentResolver.openInputStream(fileUri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
             if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-            val sampleSize = calculateInSampleSize(bounds.outWidth, bounds.outHeight, 260, 340)
+            val sampleSize = calculateInSampleSize(bounds.outWidth, bounds.outHeight, 540, 720)
             val opts = BitmapFactory.Options().apply {
                 inSampleSize = sampleSize
-                inPreferredConfig = Bitmap.Config.RGB_565
+                inPreferredConfig = Bitmap.Config.ARGB_8888
             }
             contentResolver.openInputStream(fileUri)?.use { BitmapFactory.decodeStream(it, null, opts) }?.let {
-                scaleDown(it, 320)
+                scaleDown(it, 640)
             }
         } catch (_: Throwable) {
             null
@@ -2790,6 +2793,6 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_LAST_STATUSES_JSON = "wa_last_statuses_json"
         private const val KEY_CACHE_VERSION = "web_cache_ver"
         private const val KEY_NOTIF_PROMPTED = "notif_perm_prompted"
-        private const val CACHE_VERSION = 48
+        private const val CACHE_VERSION = 49
     }
 }
