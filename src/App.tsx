@@ -74,6 +74,14 @@ const STATUS_VIEWS_PER_FULL_AD = 6;
 const MAX_LIVE_INFEED_ADSENSE = 3;
 const TAB_ORDER: TabKey[] = ['images', 'videos', 'stickers'];
 
+function getLocalDateKey(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
 export default function App() {
   const { langCode, t, format } = useLanguage();
   const contactCopy = getContactCopy(langCode);
@@ -157,8 +165,7 @@ export default function App() {
   const [festivalDismissed, setFestivalDismissed] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
     try {
-      const todayKey = new Date().toISOString().slice(0, 10);
-      return sessionStorage.getItem('festival_banner_dismissed') === todayKey;
+      return sessionStorage.getItem('festival_banner_dismissed') === getLocalDateKey();
     } catch {
       return false;
     }
@@ -219,24 +226,7 @@ export default function App() {
   const isPickingWebFolderRef = useRef<boolean>(false);
   const isShowingNativeAdRef = useRef<boolean>(false);
   const pendingWebPostShareAdRef = useRef<boolean>(false);
-  const isInlineOverlaySuppressedRef = useRef<boolean>(true);
   const isOnline = useOnlineStatus();
-
-  const isInlineOverlaySuppressed =
-    showSplash ||
-    showPermissionPrompt ||
-    showFullPageAd ||
-    showExitModal ||
-    showAbout ||
-    showContactUs ||
-    showNotifications ||
-    showLanguagePicker ||
-    showShareAppModal ||
-    exitedScreen ||
-    menuOpen ||
-    viewerIndex !== null ||
-    isRefreshing;
-  isInlineOverlaySuppressedRef.current = isInlineOverlaySuppressed;
 
   // Hide native bottom banner cleanly while splash or any modal dialog is active
   useEffect(() => {
@@ -265,12 +255,6 @@ export default function App() {
     showShareAppModal,
     exitedScreen,
   ]);
-
-  // Hide native inline 2-line AdMob banners whenever viewer, menu, modal, splash, or refresh is active
-  useEffect(() => {
-    const bridge = typeof window !== 'undefined' ? window.AndroidStatusBridge : undefined;
-    bridge?.setInlineAdsSuppressed?.(isInlineOverlaySuppressed);
-  }, [isInlineOverlaySuppressed]);
 
   const triggerFullPageAd = useCallback(
     (options?: { bypassLaunchGrace?: boolean; bypassCooldown?: boolean }): boolean => {
@@ -926,6 +910,8 @@ export default function App() {
   const handleTouchStart = useCallback(
     (e: React.TouchEvent<HTMLDivElement>) => {
       if (
+        showSplash ||
+        exitedScreen ||
         viewerIndex !== null ||
         menuOpen ||
         showNotifications ||
@@ -948,6 +934,8 @@ export default function App() {
       }
     },
     [
+      showSplash,
+      exitedScreen,
       viewerIndex,
       menuOpen,
       showNotifications,
@@ -1082,14 +1070,9 @@ export default function App() {
       } else {
         pullDistanceRef.current = 0;
         applyPullTransform(0, false, false);
-        window.setTimeout(() => {
-          if (!isInlineOverlaySuppressedRef.current) {
-            window.AndroidStatusBridge?.setInlineAdsSuppressed?.(false);
-          }
-        }, 250);
       }
     }
-  }, [activeTab, applyPagerTransform, applyPullTransform, handlePullRefresh, rotateScreenAds]);
+  }, [activeTab, applyPagerTransform, applyPullTransform, handlePullRefresh]);
 
   const handleFilesSelected = useCallback(
     (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -1715,7 +1698,7 @@ export default function App() {
                             try {
                               sessionStorage.setItem(
                                 'festival_banner_dismissed',
-                                new Date().toISOString().slice(0, 10)
+                                getLocalDateKey()
                               );
                             } catch {
                               // ignore

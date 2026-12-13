@@ -379,9 +379,11 @@ class MainActivity : AppCompatActivity() {
             maybePromptNotificationPermissionOnce(4200L)
         }
 
-        // Schedule battery-friendly unseen status & festival greeting notifications
-        StatusNotificationManager.recordAppOpened(applicationContext)
-        StatusNotificationManager.schedulePeriodicChecks(applicationContext)
+        // Schedule battery-friendly unseen status & festival greeting notifications off the main UI thread
+        ioExecutor.execute {
+            StatusNotificationManager.recordAppOpened(applicationContext)
+            StatusNotificationManager.schedulePeriodicChecks(applicationContext)
+        }
         rootLayout.postDelayed({
             if (!isFinishing && !isDestroyed) {
                 ioExecutor.execute {
@@ -479,7 +481,6 @@ class MainActivity : AppCompatActivity() {
             javaScriptEnabled = true
             javaScriptCanOpenWindowsAutomatically = true
             domStorageEnabled = true
-            databaseEnabled = true
             mediaPlaybackRequiresUserGesture = false
             allowFileAccess = false
             allowContentAccess = true
@@ -617,7 +618,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
             try {
                 viewerMemoryCache.evictAll()
                 thumbMemoryCache.trimToSize(thumbMemoryCache.size() / 2)
@@ -662,7 +663,7 @@ class MainActivity : AppCompatActivity() {
         pauseWebMediaPlayback()
         adView?.pause()
         super.onPause()
-        if (!isPickingFolder && !isShowingNativeAd) {
+        if (!isPickingFolder && !isShowingNativeAd && !isRequestingNotificationPermission) {
             leftAppAtMs = System.currentTimeMillis()
         }
     }
@@ -752,6 +753,16 @@ class MainActivity : AppCompatActivity() {
         adView?.destroy()
         adView = null
         interstitialAd = null
+        try {
+            if (::webView.isInitialized) {
+                if (::contentContainer.isInitialized) {
+                    contentContainer.removeView(webView)
+                }
+                webView.stopLoading()
+                webView.destroy()
+            }
+        } catch (_: Throwable) {
+        }
         try {
             thumbMemoryCache.evictAll()
             viewerMemoryCache.evictAll()
@@ -1726,7 +1737,7 @@ class MainActivity : AppCompatActivity() {
                     // Persist asynchronously to disk so response returns IMMEDIATELY with zero disk-write stall!
                     diskWriteExecutor.execute {
                         try {
-                            val tmpFile = File(thumbDir, "$cacheKey.${Thread.currentThread().id}.tmp")
+                            val tmpFile = File(thumbDir, "$cacheKey.${System.nanoTime()}.tmp")
                             FileOutputStream(tmpFile).use { out ->
                                 out.write(jpegBytes)
                                 out.flush()
@@ -2451,9 +2462,8 @@ class MainActivity : AppCompatActivity() {
         pendingPostShareAd = true
         ioExecutor.execute {
             try {
-                var copiedBytes = 0L
-                FileOutputStream(tempFile).use { output ->
-                    copiedBytes = copyEntireSourceToOutput(sourceUri, output)
+                val copiedBytes = FileOutputStream(tempFile).use { output ->
+                    copyEntireSourceToOutput(sourceUri, output)
                 }
                 if (copiedBytes <= 0L || !tempFile.exists()) {
                     pendingPostShareAd = false
@@ -2723,16 +2733,19 @@ class MainActivity : AppCompatActivity() {
         }
 
         @JavascriptInterface
+        @Suppress("UNUSED_PARAMETER")
         fun setInlineAdSlots(headerHeightCss: Float, dpr: Float, slotsJson: String) {
             // No-op: inline ads now scroll natively inside WebView for locked 120fps zero-tearing scroll
         }
 
         @JavascriptInterface
+        @Suppress("UNUSED_PARAMETER")
         fun setInlineAdsSuppressed(suppressed: Boolean) {
             // No-op: kept for backwards compatibility with cached web pages
         }
 
         @JavascriptInterface
+        @Suppress("UNUSED_PARAMETER")
         fun onWebScroll(scrollYCss: Float, dpr: Float) {
             // No-op: zero scroll-time JNI overhead
         }
@@ -2777,6 +2790,6 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_LAST_STATUSES_JSON = "wa_last_statuses_json"
         private const val KEY_CACHE_VERSION = "web_cache_ver"
         private const val KEY_NOTIF_PROMPTED = "notif_perm_prompted"
-        private const val CACHE_VERSION = 47
+        private const val CACHE_VERSION = 48
     }
 }

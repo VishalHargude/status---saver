@@ -120,6 +120,19 @@ jobs:
             -storepass "$STORE_PASS" \
             -file "$RUNNER_TEMP/upload_certificate.pem" || true
 
+          SIGNING_SHA1="$(keytool -list -v -keystore "$KEYSTORE_FILE" -alias "$KEY_ALIAS" -storepass "$STORE_PASS" 2>/dev/null | grep -m1 'SHA1:' | sed 's/.*SHA1:[[:space:]]*//' | tr -d '\r\n' || echo 'Unavailable')"
+          {
+            echo "## Play Store Build & Signing Summary"
+            echo ""
+            if [ "$SECRET_KEYSTORE_VALID" = "true" ]; then
+              echo "- **Signing Key Source:** Saved GitHub Secrets (Permanent Play Store Key)"
+            else
+              echo "- **Signing Key Source:** Newly Generated Key (Save \`Status-Saver-Signing-Key-KEEP-SAFE\` in GitHub Secrets!)"
+            fi
+            echo "- **Upload Certificate SHA1:** \`$SIGNING_SHA1\`"
+            echo "- **Artifacts Ready:** \`Status-Saver-PlayStore-AAB\` (Google Play) + \`Status-Saver-APK\` (Direct Install)"
+          } >> "$GITHUB_STEP_SUMMARY"
+
           echo "::add-mask::$STORE_PASS"
           echo "::add-mask::$KEY_PASS"
           echo "SIGNING_KEYSTORE_PATH=$KEYSTORE_FILE" >> "$GITHUB_ENV"

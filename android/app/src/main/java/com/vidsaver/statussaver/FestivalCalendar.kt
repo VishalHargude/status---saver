@@ -542,7 +542,7 @@ object FestivalCalendar {
         return try {
             val width = 960
             val height = 480
-            val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+            val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.RGB_565)
             val canvas = Canvas(bitmap)
 
             // 1. Rich diagonal 3-stop festive gradient background
