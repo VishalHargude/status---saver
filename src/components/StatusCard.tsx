@@ -33,12 +33,12 @@ const StatusCardInner: React.FC<StatusCardProps> = ({
     };
   }, [item.id, item.thumbUrl, item.previewUrl]);
 
-  // WhatsApp status photos & stickers are compact (~80KB-600KB): serve crisp original previewUrl directly
-  // so grid cards match WhatsApp clarity 1:1! Use HD viewer/thumb only for videos or giant >1.8MB raw files.
+  // WhatsApp status photos & stickers are compact (~80KB-1.5MB): serve crisp untouched original previewUrl directly
+  // up to 4MB (matching native 4MB RAM fast path) so grid cards match WhatsApp clarity 1:1!
   const useOriginalForGrid =
     !item.isRealVideo &&
     Boolean(item.previewUrl) &&
-    (!item.size || item.size <= 1_800_000);
+    (!item.size || item.size <= 4_000_000);
 
   const primarySrc = useOriginalForGrid
     ? item.previewUrl

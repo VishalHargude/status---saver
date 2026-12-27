@@ -9,6 +9,7 @@ import { useLanguage } from '../i18n/LanguageContext';
 interface RevisitAdModalProps {
   adSeed?: number;
   durationSeconds?: number;
+  autoCloseWhenReady?: boolean;
   onComplete: () => void;
 }
 
@@ -19,12 +20,16 @@ const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
 export const RevisitAdModal: React.FC<RevisitAdModalProps> = ({
   adSeed = 0,
   durationSeconds = 5,
+  autoCloseWhenReady = false,
   onComplete,
 }) => {
   const { t } = useLanguage();
   const totalMs = Math.max(1000, durationSeconds * 1000 || DEFAULT_DURATION_MS);
   const [elapsedMs, setElapsedMs] = useState<number>(0);
   const lastTickRef = useRef<number>(Date.now());
+  const onCompleteRef = useRef(onComplete);
+  onCompleteRef.current = onComplete;
+  const didAutoCloseRef = useRef<boolean>(false);
 
   // Smoothly count down 5 seconds ONLY while the user is actively viewing the app screen
   useEffect(() => {
@@ -59,11 +64,27 @@ export const RevisitAdModal: React.FC<RevisitAdModalProps> = ({
     };
   }, [totalMs, adSeed]);
 
+  useEffect(() => {
+    didAutoCloseRef.current = false;
+  }, [totalMs, adSeed]);
+
   const remainingMs = Math.max(0, totalMs - elapsedMs);
   const secondsLeft = Math.ceil(remainingMs / 1000);
   const isReady = remainingMs <= 0;
   const progress = Math.min(1, elapsedMs / totalMs);
   const strokeDashoffset = RING_CIRCUMFERENCE * (1 - progress);
+
+  useEffect(() => {
+    if (!autoCloseWhenReady || !isReady || didAutoCloseRef.current) return;
+    if (document.visibilityState !== 'visible') return;
+    const timer = window.setTimeout(() => {
+      if (!didAutoCloseRef.current && document.visibilityState === 'visible') {
+        didAutoCloseRef.current = true;
+        onCompleteRef.current();
+      }
+    }, 220);
+    return () => window.clearTimeout(timer);
+  }, [autoCloseWhenReady, isReady]);
 
   const creative = getAdCreative(adSeed);
 

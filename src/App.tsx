@@ -66,12 +66,12 @@ import {
 const PULL_THRESHOLD = 62;
 const MAX_PULL_DISTANCE = 108;
 const TAB_SWIPE_THRESHOLD = 52;
-const REVISIT_AWAY_MS = 30_000;
-const LAUNCH_AD_GRACE_MS = 12_000;
-const FULL_AD_COOLDOWN_MS = 60_000;
-const MIN_AD_GAP_MS = 10_000;
-const STATUS_VIEWS_PER_FULL_AD = 6;
-const MAX_LIVE_INFEED_ADSENSE = 3;
+const REVISIT_AWAY_MS = 2_500;
+const LAUNCH_AD_GRACE_MS = 3_500;
+const FULL_AD_COOLDOWN_MS = 25_000;
+const MIN_AD_GAP_MS = 4_000;
+const STATUS_VIEWS_PER_FULL_AD = 4;
+const MAX_LIVE_INFEED_ADSENSE = 5;
 const TAB_ORDER: TabKey[] = ['images', 'videos', 'stickers'];
 
 function getLocalDateKey(): string {
@@ -315,14 +315,17 @@ export default function App() {
     []
   );
 
-  // Trigger full-page ad naturally every 6 statuses scrolled/viewed (strictly respecting Play-safe 60s cooldown)
-  const recordStatusView = useCallback(() => {
+  // Trigger full-page ad reliably after every 4 photos viewed/swiped (never skipped by cooldown on fast swipes!)
+  const recordStatusView = useCallback((): boolean => {
     statusViewsRef.current += 1;
     if (statusViewsRef.current >= STATUS_VIEWS_PER_FULL_AD) {
-      if (triggerFullPageAd()) {
+      if (triggerFullPageAd({ bypassLaunchGrace: true, bypassCooldown: true })) {
         statusViewsRef.current = 0;
+        return true;
       }
+      return false;
     }
+    return false;
   }, [triggerFullPageAd]);
 
   const showToast = useCallback((msg: string) => {
@@ -538,8 +541,14 @@ export default function App() {
       triggerFullPageAd({ bypassLaunchGrace: true });
     };
 
-    // Play-safe Revisit Ad: fires ONLY when user leaves app for >= 30s and returns (respects 60s cooldown)
+    let nativeVisibilityRevisitTimer: number | null = null;
+
+    // Instant Revisit Ad: fires right when user goes outside the app (>= 2.5s) and returns (still protected by MIN_AD_GAP_MS!)
     window.__onAppRevisit = (awayMs: number) => {
+      if (nativeVisibilityRevisitTimer !== null) {
+        window.clearTimeout(nativeVisibilityRevisitTimer);
+        nativeVisibilityRevisitTimer = null;
+      }
       const bridge = typeof window !== 'undefined' ? window.AndroidStatusBridge : undefined;
       if (
         isShowingNativeAdRef.current &&
@@ -551,10 +560,11 @@ export default function App() {
         setIsNativeAdOpen(false);
       }
       if (isShowingNativeAdRef.current) return;
+      hiddenAtRef.current = 0;
       lastActivityAtRef.current = Date.now();
       if (Date.now() - appOpenedAtRef.current < LAUNCH_AD_GRACE_MS) return;
       if (awayMs >= REVISIT_AWAY_MS && !showSplash && !showPermissionPrompt) {
-        triggerFullPageAd();
+        triggerFullPageAd({ bypassCooldown: true });
       }
     };
 
@@ -569,19 +579,57 @@ export default function App() {
         });
       }
 
-      // Inside Native Android APK, MainActivity.onResume handles revisit & post-share strictly via native callbacks
-      // so closing a native AdMob Interstitial NEVER triggers a second fallback ad!
-      if (typeof window !== 'undefined' && window.AndroidStatusBridge) {
-        if (document.visibilityState === 'visible') {
+      const bridge = typeof window !== 'undefined' ? window.AndroidStatusBridge : undefined;
+      if (bridge) {
+        if (document.visibilityState === 'hidden') {
+          const nativeAdShowing =
+            isShowingNativeAdRef.current ||
+            (typeof bridge.isInterstitialShowing === 'function' && bridge.isInterstitialShowing());
+          const nativePickerOpen =
+            typeof bridge.isFolderPickerOpen === 'function' && bridge.isFolderPickerOpen();
+          if (!nativeAdShowing && !nativePickerOpen && !isPickingWebFolderRef.current) {
+            hiddenAtRef.current = Date.now();
+          }
+        } else if (document.visibilityState === 'visible') {
           const now = Date.now();
-          hiddenAtRef.current = 0;
           lastActivityAtRef.current = now;
           if (isShowingNativeAdRef.current) {
             isShowingNativeAdRef.current = false;
             setIsNativeAdOpen(false);
+            hiddenAtRef.current = 0;
             lastFullAdAtRef.current = now;
             lastAdClosedAtRef.current = now;
             window.dispatchEvent(new Event('native-ad-closed'));
+            return;
+          }
+          if (hiddenAtRef.current > 0) {
+            const awayMs = now - hiddenAtRef.current;
+            hiddenAtRef.current = 0;
+            if (awayMs >= REVISIT_AWAY_MS && !showSplash && !showPermissionPrompt) {
+              if (nativeVisibilityRevisitTimer !== null) {
+                window.clearTimeout(nativeVisibilityRevisitTimer);
+              }
+              // Short 320ms yield so native __onPostShareReturn / __onAppRevisit / __onNativeInterstitialClosed fires first with 0 double ads
+              nativeVisibilityRevisitTimer = window.setTimeout(() => {
+                nativeVisibilityRevisitTimer = null;
+                const liveBridge = window.AndroidStatusBridge;
+                const pickerOpen = Boolean(
+                  liveBridge &&
+                    typeof liveBridge.isFolderPickerOpen === 'function' &&
+                    liveBridge.isFolderPickerOpen()
+                );
+                if (
+                  pickerOpen ||
+                  isShowingNativeAdRef.current ||
+                  backStateRef.current.showFullPageAd ||
+                  backStateRef.current.showPermissionPrompt
+                ) {
+                  return;
+                }
+                if (Date.now() - appOpenedAtRef.current < LAUNCH_AD_GRACE_MS) return;
+                triggerFullPageAd({ bypassCooldown: true });
+              }, 320);
+            }
           }
         }
         return;
@@ -596,7 +644,7 @@ export default function App() {
         if (pendingWebPostShareAdRef.current) {
           pendingWebPostShareAdRef.current = false;
           hiddenAtRef.current = 0;
-          triggerFullPageAd({ bypassLaunchGrace: true });
+          triggerFullPageAd({ bypassLaunchGrace: true, bypassCooldown: true });
           return;
         }
         if (isPickingWebFolderRef.current || isShowingNativeAdRef.current) {
@@ -612,7 +660,7 @@ export default function App() {
             return;
           }
           if (awayMs >= REVISIT_AWAY_MS && !showSplash && !showPermissionPrompt) {
-            triggerFullPageAd();
+            triggerFullPageAd({ bypassCooldown: true });
           }
         }
       }
@@ -620,6 +668,10 @@ export default function App() {
 
     document.addEventListener('visibilitychange', handleVisibilityRevisit);
     return () => {
+      if (nativeVisibilityRevisitTimer !== null) {
+        window.clearTimeout(nativeVisibilityRevisitTimer);
+        nativeVisibilityRevisitTimer = null;
+      }
       delete window.__onNativeInterstitialClosed;
       delete window.__onNativeInterstitialFailed;
       delete window.__onPostShareReturn;
@@ -1134,12 +1186,12 @@ export default function App() {
   const activeItems = itemsByTab[activeTab];
 
   const chunksByTab = useMemo(() => {
-    const threeRowSize = gridCols * 3;
+    const twoRowSize = gridCols * 2;
     const buildChunks = (list: StatusItem[]) => {
       const chunks: { items: StatusItem[]; startIndex: number }[] = [];
-      for (let i = 0; i < list.length; i += threeRowSize) {
+      for (let i = 0; i < list.length; i += twoRowSize) {
         chunks.push({
-          items: list.slice(i, i + threeRowSize),
+          items: list.slice(i, i + twoRowSize),
           startIndex: i,
         });
       }
@@ -1152,14 +1204,14 @@ export default function App() {
     };
   }, [itemsByTab, gridCols]);
 
-  // Progressive chunked rendering (5 chunks = 30 statuses initially, +5 chunks smoothly ahead of scroll)
-  // ZERO content-visibility height collapse, ZERO ResizeObserver reflows, ZERO scroll listeners = locked 120fps!
-  const [visibleChunks, setVisibleChunks] = useState<number>(5);
+  // Progressive chunked rendering (6 chunks = 24 statuses initially, +6 chunks smoothly ahead of scroll)
+  // Clean horizontal ad strip right after every 2 rows with ZERO layout jump!
+  const [visibleChunks, setVisibleChunks] = useState<number>(6);
   const loadMoreSentinelRef = useRef<HTMLDivElement | null>(null);
   const totalActiveChunks = chunksByTab[activeTab].length;
 
   useEffect(() => {
-    setVisibleChunks(5);
+    setVisibleChunks(6);
   }, [activeTab]);
 
   useEffect(() => {
@@ -1172,7 +1224,7 @@ export default function App() {
     const io = new IntersectionObserver(
       (entries) => {
         if (entries.some((e) => e.isIntersecting)) {
-          setVisibleChunks((prev) => Math.min(totalActiveChunks, prev + 5));
+          setVisibleChunks((prev) => Math.min(totalActiveChunks, prev + 6));
         }
       },
       { rootMargin: '900px 0px' }
@@ -2175,11 +2227,12 @@ export default function App() {
         />
       )}
 
-      {/* Play-Safe Full-Page 4s Circular Countdown Ad (strictly under Google Play's 5s close ceiling!) */}
+      {/* Full-Page 5s Countdown Ad — strictly unskippable during 5s and auto-opens the next photo once done */}
       {showFullPageAd && (
         <RevisitAdModal
           adSeed={adSeed}
-          durationSeconds={4}
+          durationSeconds={5}
+          autoCloseWhenReady={viewerIndex !== null}
           onComplete={() => {
             const now = Date.now();
             lastAdClosedAtRef.current = now;

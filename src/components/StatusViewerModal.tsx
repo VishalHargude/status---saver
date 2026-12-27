@@ -36,7 +36,7 @@ interface StatusViewerModalProps {
   nativeBannerVisible?: boolean;
   onClose: () => void;
   onNavigate: (nextIndex: number) => void;
-  onSwipeStep: () => void;
+  onSwipeStep: () => boolean;
   onSave: (item: StatusItem) => void;
   onShare: (item: StatusItem) => void;
   onReshare: (item: StatusItem) => void;
@@ -122,6 +122,8 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const isAnimatingRef = useRef<boolean>(false);
   const swipeTimerRef = useRef<number | null>(null);
+  const pendingSlideIndexRef = useRef<number | null>(null);
+  const wasAdOpenRef = useRef<boolean>(isFullPageAdOpen);
   const pinchRef = useRef<{
     startDist: number;
     startZoom: number;
@@ -153,8 +155,26 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
 
   const wasPlayingBeforePauseRef = useRef<boolean>(false);
 
-  // Pause/resume active <video> automatically when ANY full-page ad opens/closes OR app goes to background
+  // Pause/resume active <video>, lock swipes immediately when ad opens, and auto-open pending slide after ad closes
   useEffect(() => {
+    if (isFullPageAdOpen) {
+      if (swipeTimerRef.current) {
+        window.clearTimeout(swipeTimerRef.current);
+        swipeTimerRef.current = null;
+      }
+      isAnimatingRef.current = false;
+      dragStartRef.current = null;
+      pinchRef.current = null;
+      setIsDragging(false);
+      setMenuOpen(false);
+      applyTrackX(0, false);
+    } else if (wasAdOpenRef.current && pendingSlideIndexRef.current !== null) {
+      const nextIdx = pendingSlideIndexRef.current;
+      pendingSlideIndexRef.current = null;
+      onNavigate(nextIdx);
+    }
+    wasAdOpenRef.current = isFullPageAdOpen;
+
     const vid = videoRef.current;
     if (!vid) return;
     if (isFullPageAdOpen) {
@@ -166,7 +186,7 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
         // Ignore autoplay restriction if user paused manually
       });
     }
-  }, [isFullPageAdOpen]);
+  }, [isFullPageAdOpen, onNavigate]); // applyTrackX is stable via useCallback([])
 
   useEffect(() => {
     const handleVisibility = () => {
@@ -275,7 +295,7 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
   // Smoothly animate the 3-slide carousel track to prev/next via GPU transform, then swap activeIndex with ZERO flash/jump
   const animateToSlide = useCallback(
     (direction: 'next' | 'prev', durationMs = SWIPE_ANIM_MS) => {
-      if (isAnimatingRef.current || isFullPageAdOpen) return;
+      if (isAnimatingRef.current || isFullPageAdOpen || pendingSlideIndexRef.current !== null) return;
       const targetIndex = direction === 'next' ? activeIndex + 1 : activeIndex - 1;
       if (targetIndex < 0 || targetIndex >= items.length) {
         applyTrackX(0, true, 220);
@@ -305,11 +325,14 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
         setVideoElapsed(0);
         setIsPlaying(true);
         resetZoom(false);
+        // Check synchronously BEFORE committing next slide so fast swiping can NEVER skip past the 4-photo ad!
+        if (onSwipeStep()) {
+          pendingSlideIndexRef.current = targetIndex;
+          isAnimatingRef.current = false;
+          applyTrackX(0, false);
+          return;
+        }
         onNavigate(targetIndex);
-        // Fire swipe counter after slide commits cleanly so it never competes with the swap paint frame
-        window.setTimeout(() => {
-          onSwipeStep();
-        }, 80);
       };
 
       const handleTransitionEnd = (ev: TransitionEvent) => {
@@ -340,7 +363,7 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
   // Keyboard shortcuts
   useEffect(() => {
     const handleKey = (e: KeyboardEvent) => {
-      if (isFullPageAdOpen) return;
+      if (isFullPageAdOpen || pendingSlideIndexRef.current !== null) return;
       if (e.key === 'Escape') onClose();
       if (e.key === 'ArrowLeft') animateToSlide('prev');
       if (e.key === 'ArrowRight') animateToSlide('next');
@@ -433,7 +456,7 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
   };
 
   const handleTouchStart = (e: React.TouchEvent) => {
-    if (isFullPageAdOpen || isAnimatingRef.current) return;
+    if (isFullPageAdOpen || isAnimatingRef.current || pendingSlideIndexRef.current !== null) return;
 
     if (canZoom && e.touches.length === 2) {
       const rect = stageRef.current?.getBoundingClientRect();
@@ -486,7 +509,7 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
   };
 
   const handleTouchMove = (e: React.TouchEvent) => {
-    if (isFullPageAdOpen || isAnimatingRef.current) return;
+    if (isFullPageAdOpen || isAnimatingRef.current || pendingSlideIndexRef.current !== null) return;
 
     if (canZoom && e.touches.length === 2 && pinchRef.current) {
       const p = pinchRef.current;
@@ -604,7 +627,7 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
   };
 
   const handleMouseDown = (e: React.MouseEvent) => {
-    if (isFullPageAdOpen || isAnimatingRef.current || e.button !== 0) return;
+    if (isFullPageAdOpen || isAnimatingRef.current || pendingSlideIndexRef.current !== null || e.button !== 0) return;
     applyTrackX(0, false);
     if (zoomImgRef.current) zoomImgRef.current.style.transition = 'none';
     setIsDragging(true);
@@ -619,7 +642,7 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
   };
 
   const handleMouseMove = (e: React.MouseEvent) => {
-    if (!isDragging || !dragStartRef.current || isFullPageAdOpen || isAnimatingRef.current) return;
+    if (!isDragging || !dragStartRef.current || isFullPageAdOpen || isAnimatingRef.current || pendingSlideIndexRef.current !== null) return;
     const dx = e.clientX - dragStartRef.current.x;
     const dy = e.clientY - dragStartRef.current.y;
 
@@ -684,8 +707,8 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
               draggable={false}
               loading="eager"
               decoding="async"
+              fetchPriority={isCenter ? 'high' : 'auto'}
               referrerPolicy="no-referrer"
-              style={{ backfaceVisibility: 'hidden' }}
               className="h-full w-full object-contain p-6 sm:p-10"
             />
           </div>
@@ -704,7 +727,6 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
                 draggable={false}
                 loading="eager"
                 decoding="sync"
-                style={{ backfaceVisibility: 'hidden' }}
                 className="h-full w-full object-contain"
               />
             ) : (
@@ -765,7 +787,6 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
               loading="eager"
               decoding="sync"
               referrerPolicy="no-referrer"
-              style={{ backfaceVisibility: 'hidden' }}
               className="pointer-events-none absolute inset-0 h-full w-full object-contain"
             />
           )}
@@ -780,7 +801,6 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
             referrerPolicy="no-referrer"
             onLoad={() => markFullLoaded(slide.id)}
             onError={() => markFullLoaded(slide.id)}
-            style={{ backfaceVisibility: 'hidden' }}
             className={`relative z-[1] h-full w-full object-contain ${
               fullReady ? 'opacity-100' : 'opacity-0'
             }`}

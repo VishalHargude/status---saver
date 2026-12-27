@@ -734,9 +734,9 @@ class MainActivity : AppCompatActivity() {
 
         if (leftAt > 0L) {
             val awayMs = System.currentTimeMillis() - leftAt
-            // Play-safe Revisit Ad ONLY after 30s away & 12s post-launch (100% Google Play Better Ads compliant!)
+            // Instant Revisit Ad when user leaves app (>= 2.5s) and returns (after 3.5s splash grace)
             val sinceLaunchMs = System.currentTimeMillis() - appStartedAtMs
-            if (sinceLaunchMs >= 12_000L && awayMs >= 30_000L && ::webView.isInitialized) {
+            if (sinceLaunchMs >= 3_500L && awayMs >= 2_500L && ::webView.isInitialized) {
                 webView.postDelayed({
                     if (!isFinishing && !isDestroyed && !isShowingNativeAd) {
                         webView.evaluateJavascript(
@@ -779,6 +779,12 @@ class MainActivity : AppCompatActivity() {
             try {
                 MobileAds.initialize(this) {
                     isMobileAdsInitialized = true
+                    try {
+                        // Ensure full-screen AdMob Video Interstitials play unmuted with full audio
+                        MobileAds.setAppMuted(false)
+                        MobileAds.setAppVolume(1.0f)
+                    } catch (_: Exception) {
+                    }
                     runOnUiThread {
                         if (!isFinishing && !isDestroyed) {
                             loadNativeBottomBanner()
@@ -870,6 +876,8 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             try {
+                // Enable immersive edge-to-edge mode for Google AdMob full-screen Video Interstitials
+                readyAd.setImmersiveMode(true)
                 readyAd.show(this@MainActivity)
             } catch (_: Exception) {
                 isShowingNativeAd = false
@@ -1728,8 +1736,8 @@ class MainActivity : AppCompatActivity() {
             }
 
             if (bitmap != null) {
-                val baos = ByteArrayOutputStream(48 * 1024)
-                bitmap.compress(Bitmap.CompressFormat.JPEG, 90, baos)
+                val baos = ByteArrayOutputStream(64 * 1024)
+                bitmap.compress(Bitmap.CompressFormat.JPEG, 92, baos)
                 bitmap.recycle()
                 val jpegBytes = baos.toByteArray()
                 if (jpegBytes.size > 128) {
@@ -1858,20 +1866,20 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun extractVideoThumbnail(fileUri: Uri): Bitmap? {
-        // 1. Try Android OS instant pre-cached document thumbnail first (~5ms, crisp HD size!)
+        // 1. Try Android OS instant pre-cached document thumbnail first ONLY if it's truly crisp HD (>= 540px)
         try {
             val sysThumb = DocumentsContract.getDocumentThumbnail(
                 contentResolver,
                 fileUri,
-                Point(640, 854),
+                Point(720, 960),
                 null
             )
-            if (sysThumb != null && maxOf(sysThumb.width, sysThumb.height) >= 420) {
-                return scaleDown(sysThumb, 640)
+            if (sysThumb != null && maxOf(sysThumb.width, sysThumb.height) >= 540) {
+                return scaleDown(sysThumb, 720)
             }
             sysThumb?.recycle()
         } catch (_: Exception) {
-            // Fall through to MediaMetadataRetriever
+            // Fall through to MediaMetadataRetriever for razor-sharp full HD frame
         }
 
         // 2. Bounded acquire (max 450ms) so fast scrolling NEVER deadlocks Chromium's shouldInterceptRequest thread pool!
@@ -1889,8 +1897,8 @@ class MainActivity : AppCompatActivity() {
                         retriever.getScaledFrameAtTime(
                             0L,
                             MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
-                            640,
-                            854
+                            720,
+                            960
                         )
                     } catch (_: Exception) {
                         null
@@ -1920,7 +1928,7 @@ class MainActivity : AppCompatActivity() {
                         frame = BitmapFactory.decodeByteArray(artBytes, 0, artBytes.size)
                     }
                 }
-                frame?.let { scaleDown(it, 640) }
+                frame?.let { scaleDown(it, 720) }
             }
         } catch (_: Throwable) {
             null
@@ -1960,13 +1968,13 @@ class MainActivity : AppCompatActivity() {
                 val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, bounds)
                 if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-                val sampleSize = calculateInSampleSize(bounds.outWidth, bounds.outHeight, 540, 720)
+                val sampleSize = calculateInSampleSize(bounds.outWidth, bounds.outHeight, 720, 960)
                 val opts = BitmapFactory.Options().apply {
                     inSampleSize = sampleSize
                     inPreferredConfig = Bitmap.Config.ARGB_8888
                 }
                 return BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, opts)?.let {
-                    scaleDown(it, 640)
+                    scaleDown(it, 720)
                 }
             }
 
@@ -1974,13 +1982,13 @@ class MainActivity : AppCompatActivity() {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             contentResolver.openInputStream(fileUri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
             if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-            val sampleSize = calculateInSampleSize(bounds.outWidth, bounds.outHeight, 540, 720)
+            val sampleSize = calculateInSampleSize(bounds.outWidth, bounds.outHeight, 720, 960)
             val opts = BitmapFactory.Options().apply {
                 inSampleSize = sampleSize
                 inPreferredConfig = Bitmap.Config.ARGB_8888
             }
             contentResolver.openInputStream(fileUri)?.use { BitmapFactory.decodeStream(it, null, opts) }?.let {
-                scaleDown(it, 640)
+                scaleDown(it, 720)
             }
         } catch (_: Throwable) {
             null
