@@ -13,6 +13,8 @@ import android.graphics.Color
 import android.graphics.Point
 import android.graphics.drawable.GradientDrawable
 import android.media.MediaMetadataRetriever
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -142,6 +144,8 @@ class MainActivity : AppCompatActivity() {
     private var hasAutoPromptedFolder: Boolean = false
     private var pendingPermissionFeedback: String? = null
     private var usedFallbackUrl: Boolean = false
+    private var attemptedOfflineCacheReload: Boolean = false
+    private var showingOfflinePage: Boolean = false
 
     @Volatile
     private var isNativeBannerLoaded: Boolean = false
@@ -340,9 +344,9 @@ class MainActivity : AppCompatActivity() {
 
         applyFullscreenMode(false)
 
-        // Clear stale HTML/JS cache ONCE per APK update, then stay warm for ultra-fast zero-lag launches
+        // Clear stale HTML/JS cache ONCE per APK update ONLY when online so offline launches stay intact!
         val lastCacheVer = prefs.getInt(KEY_CACHE_VERSION, 0)
-        if (lastCacheVer < CACHE_VERSION) {
+        if (lastCacheVer < CACHE_VERSION && isNetworkAvailable()) {
             webView.clearCache(true)
             prefs.edit().putInt(KEY_CACHE_VERSION, CACHE_VERSION).apply()
         }
@@ -489,7 +493,11 @@ class MainActivity : AppCompatActivity() {
             @Suppress("DEPRECATION")
             allowUniversalAccessFromFileURLs = false
             loadsImagesAutomatically = true
-            cacheMode = WebSettings.LOAD_DEFAULT
+            cacheMode = if (isNetworkAvailable()) {
+                WebSettings.LOAD_DEFAULT
+            } else {
+                WebSettings.LOAD_CACHE_ELSE_NETWORK
+            }
             mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 safeBrowsingEnabled = true
@@ -511,6 +519,12 @@ class MainActivity : AppCompatActivity() {
                 val uri = request?.url ?: return true
                 val scheme = uri.scheme?.lowercase() ?: return true
                 if (scheme == "https" && (uri.host == appHost || uri.host == fallbackHost)) {
+                    view?.settings?.cacheMode = if (isNetworkAvailable()) {
+                        WebSettings.LOAD_DEFAULT
+                    } else {
+                        WebSettings.LOAD_CACHE_ELSE_NETWORK
+                    }
+                    attemptedOfflineCacheReload = false
                     return false
                 }
                 if (scheme == "mailto") {
@@ -541,11 +555,21 @@ class MainActivity : AppCompatActivity() {
                 error: WebResourceError?
             ) {
                 super.onReceivedError(view, request, error)
-                if (
-                    request?.isForMainFrame == true &&
-                    !usedFallbackUrl &&
-                    request.url?.host == appHost
-                ) {
+                if (request?.isForMainFrame != true) return
+                val online = isNetworkAvailable()
+                if (!online) {
+                    if (!attemptedOfflineCacheReload && view != null) {
+                        attemptedOfflineCacheReload = true
+                        view.settings.cacheMode = WebSettings.LOAD_CACHE_ELSE_NETWORK
+                        view.loadUrl(request.url?.toString() ?: appUrl)
+                        return
+                    }
+                    if (view != null) {
+                        showBrandedOfflinePage(view)
+                    }
+                    return
+                }
+                if (!usedFallbackUrl && request.url?.host == appHost) {
                     usedFallbackUrl = true
                     view?.loadUrl(fallbackAppUrl)
                 }
@@ -566,8 +590,10 @@ class MainActivity : AppCompatActivity() {
 
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
-                isTrustedOriginLoaded = isTrustedAppUrl(url)
-                if (isTrustedOriginLoaded) {
+                val isRealHttp = !url.isNullOrBlank() && (url.startsWith("https://") || url.startsWith("http://"))
+                isTrustedOriginLoaded = isRealHttp && isTrustedAppUrl(url)
+                if (isTrustedOriginLoaded && !showingOfflinePage) {
+                    attemptedOfflineCacheReload = false
                     rootLayout.postDelayed({
                         if (!isFinishing && !isDestroyed) {
                             pushStatusesAsync(force = false)
@@ -672,6 +698,19 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         resumeWebMediaPlayback()
         adView?.resume()
+        val onlineNow = isNetworkAvailable()
+        if (::webView.isInitialized) {
+            webView.settings.cacheMode = if (onlineNow) {
+                WebSettings.LOAD_DEFAULT
+            } else {
+                WebSettings.LOAD_CACHE_ELSE_NETWORK
+            }
+            if (showingOfflinePage && onlineNow) {
+                showingOfflinePage = false
+                attemptedOfflineCacheReload = false
+                webView.loadUrl(if (usedFallbackUrl) fallbackAppUrl else appUrl)
+            }
+        }
         val now = System.currentTimeMillis()
         if (isLoadingBanner && now - bannerLoadStartedAtMs > 20_000L) {
             isLoadingBanner = false
@@ -679,7 +718,7 @@ class MainActivity : AppCompatActivity() {
         if (isLoadingInterstitial && now - interstitialLoadStartedAtMs > 20_000L) {
             isLoadingInterstitial = false
         }
-        if (isMobileAdsInitialized) {
+        if (onlineNow && isMobileAdsInitialized) {
             if (!isNativeBannerLoaded && !isLoadingBanner) {
                 loadNativeBottomBanner()
             }
@@ -2191,6 +2230,51 @@ class MainActivity : AppCompatActivity() {
         return inSampleSize
     }
 
+    private fun isNetworkAvailable(): Boolean {
+        return try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
+            val active = cm.activeNetwork ?: return false
+            val caps = cm.getNetworkCapabilities(active) ?: return false
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun showBrandedOfflinePage(view: WebView) {
+        showingOfflinePage = true
+        val html = """
+            <!doctype html>
+            <html lang="en">
+            <head>
+              <meta charset="utf-8" />
+              <meta name="viewport" content="width=device-width,initial-scale=1" />
+              <title>Status Saver</title>
+              <style>
+                body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#FFF8F3;font-family:sans-serif;color:#1C1410;padding:24px;box-sizing:border-box;}
+                .card{max-width:340px;width:100%;background:#fff;border:1px solid #F5D4BC;border-radius:24px;padding:28px 22px;text-align:center;box-shadow:0 8px 24px rgba(234,88,12,.08);}
+                .badge{width:64px;height:64px;border-radius:18px;background:#EA580C;color:#fff;display:flex;align-items:center;justify-content:center;margin:0 auto 16px;font-size:28px;font-weight:800;}
+                h1{margin:0 0 8px;font-size:22px;color:#EA580C;}
+                p{margin:0 0 20px;font-size:14px;line-height:1.5;color:#5C4A3F;}
+                a.btn{display:inline-flex;align-items:center;justify-content:center;min-height:46px;padding:0 28px;border-radius:14px;background:#EA580C;color:#fff;font-weight:700;font-size:15px;text-decoration:none;}
+                .sub{margin-top:14px;font-size:12px;color:#8B7263;}
+              </style>
+            </head>
+            <body>
+              <div class="card">
+                <div class="badge">S</div>
+                <h1>Status Saver</h1>
+                <p>No internet connection right now. Please connect once so offline mode saves to your phone, then you can view and save WhatsApp statuses anytime without internet.</p>
+                <a class="btn" href="$appUrl">Try Again</a>
+                <div class="sub">Powered By Bharat Tools</div>
+              </div>
+            </body>
+            </html>
+        """.trimIndent()
+        view.loadDataWithBaseURL(null, html, "text/html", "UTF-8", null)
+    }
+
     private fun isTrustedAppUrl(url: String?): Boolean {
         if (url.isNullOrBlank()) return false
         val uri = try {
@@ -2801,6 +2885,6 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_LAST_STATUSES_JSON = "wa_last_statuses_json"
         private const val KEY_CACHE_VERSION = "web_cache_ver"
         private const val KEY_NOTIF_PROMPTED = "notif_perm_prompted"
-        private const val CACHE_VERSION = 49
+        private const val CACHE_VERSION = 50
     }
 }

@@ -43,6 +43,20 @@ export const AdSenseSlot: React.FC<AdSenseSlotProps> = ({
   const insRef = useRef<HTMLModElement | null>(null);
   const [inView, setInView] = useState(false);
   const [adStatus, setAdStatus] = useState<'loading' | 'filled' | 'unfilled'>('loading');
+  const [isOnline, setIsOnline] = useState<boolean>(
+    typeof navigator !== 'undefined' ? navigator.onLine : true
+  );
+
+  useEffect(() => {
+    const goOnline = () => setIsOnline(true);
+    const goOffline = () => setIsOnline(false);
+    window.addEventListener('online', goOnline);
+    window.addEventListener('offline', goOffline);
+    return () => {
+      window.removeEventListener('online', goOnline);
+      window.removeEventListener('offline', goOffline);
+    };
+  }, []);
 
   useEffect(() => {
     if (!hasPublisher || !hasExplicitSlot) {
@@ -81,7 +95,7 @@ export const AdSenseSlot: React.FC<AdSenseSlotProps> = ({
   }, [hasPublisher, hasExplicitSlot]);
 
   useEffect(() => {
-    if (!hasPublisher || !hasExplicitSlot) {
+    if (!hasPublisher || !hasExplicitSlot || !isOnline) {
       setAdStatus('unfilled');
       return;
     }
@@ -163,9 +177,9 @@ export const AdSenseSlot: React.FC<AdSenseSlotProps> = ({
       if (observer) observer.disconnect();
       if (safetyTimer) window.clearTimeout(safetyTimer);
     };
-  }, [hasPublisher, hasExplicitSlot, inView, slotId, refreshKey]);
+  }, [hasPublisher, hasExplicitSlot, isOnline, inView, slotId, refreshKey]);
 
-  if (!hasPublisher || !hasExplicitSlot) {
+  if (!hasPublisher || !hasExplicitSlot || !isOnline) {
     return <>{fallback}</>;
   }
 

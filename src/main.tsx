@@ -6,7 +6,7 @@ import './index.css';
 if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
   let refreshed = false;
   navigator.serviceWorker.addEventListener('controllerchange', () => {
-    if (refreshed) return;
+    if (refreshed || !navigator.onLine) return;
     refreshed = true;
     window.location.reload();
   });
