@@ -40,6 +40,7 @@ import {
   verifyReadPermission,
 } from './lib/gallerySaver';
 import { AppLogo } from './components/AppLogo';
+import { VidSaverLogo } from './components/VidSaverLogo';
 import { LaunchSplash } from './components/LaunchSplash';
 import { StatusCard } from './components/StatusCard';
 import { StatusViewerModal } from './components/StatusViewerModal';
@@ -309,6 +310,7 @@ export default function App() {
         }
       }
 
+      backStateRef.current.showFullPageAd = true;
       setShowFullPageAd(true);
       return true;
     },
@@ -520,6 +522,7 @@ export default function App() {
       setIsNativeAdOpen(false);
       hiddenAtRef.current = 0;
       lastActivityAtRef.current = Date.now();
+      backStateRef.current.showFullPageAd = true;
       setShowFullPageAd(true);
     };
 
@@ -682,7 +685,9 @@ export default function App() {
 
   // Keep fresh state snapshot for Android hardware/gesture Back & browser Back
   const backStateRef = useRef({
+    showSplash,
     showFullPageAd,
+    isNativeAdOpen,
     viewerIndex,
     menuOpen,
     showLanguagePicker,
@@ -695,7 +700,9 @@ export default function App() {
     activeTab,
   });
   backStateRef.current = {
+    showSplash,
     showFullPageAd,
+    isNativeAdOpen,
     viewerIndex,
     menuOpen,
     showLanguagePicker,
@@ -708,12 +715,17 @@ export default function App() {
     activeTab,
   };
 
-  // Bulletproof Back handler: closes viewer/modals step-by-step and NEVER directly exits app
+  // Bulletproof Back handler: locks Back completely during splash/ads and closes viewer/modals step-by-step
   useEffect(() => {
     const handleAppBack = (): boolean => {
       const s = backStateRef.current;
-      // While 5s full-page ad is active, keep user on the ad until they click "Continue to App"
-      if (s.showFullPageAd) {
+      const bridge = typeof window !== 'undefined' ? window.AndroidStatusBridge : undefined;
+      const nativeAdShowing = Boolean(
+        isShowingNativeAdRef.current ||
+          (bridge && typeof bridge.isInterstitialShowing === 'function' && bridge.isInterstitialShowing())
+      );
+      // While splash or full-page 5s ad is active, completely block Back so it never jumps to statuses
+      if (s.showSplash || s.showFullPageAd || s.isNativeAdOpen || nativeAdShowing) {
         return true;
       }
       if (s.viewerIndex !== null) {
@@ -766,8 +778,8 @@ export default function App() {
     window.history.pushState({ statusSaverGuard: true }, '');
 
     const handlePopState = () => {
-      handleAppBack();
       window.history.pushState({ statusSaverGuard: true }, '');
+      handleAppBack();
     };
     window.addEventListener('popstate', handlePopState);
     return () => {
@@ -1877,15 +1889,13 @@ export default function App() {
                                     href={inlineAd.url}
                                     target="_blank"
                                     rel="noopener noreferrer"
+                                    onClick={(e) => {
+                                      if (!isOnline) e.preventDefault();
+                                    }}
                                     className="flex h-[60px] items-center justify-between gap-3 px-3.5 sm:px-4 bg-white hover:bg-[#FFF9F4] transition-colors"
                                   >
                                     <div className="flex items-center gap-3 min-w-0">
-                                      <img
-                                        src="/assets/aistudio/Vidsaver_logo_c04caae7.JPG"
-                                        alt="VidSaver"
-                                        referrerPolicy="no-referrer"
-                                        className="h-9 w-auto shrink-0 object-contain"
-                                      />
+                                      <VidSaverLogo className="h-9" />
                                       <div className="min-w-0">
                                         <div className="flex items-center gap-1.5 text-[13px] font-bold text-[#1C1410] truncate">
                                           <span className="truncate">{inlineAd.headline}</span>
@@ -1901,7 +1911,7 @@ export default function App() {
 
                                     <span className="inline-flex items-center gap-1 min-h-[34px] px-3.5 rounded-lg bg-[#EA580C] text-white text-xs font-bold whitespace-nowrap shrink-0">
                                       <span>{inlineAd.cta}</span>
-                                      <ExternalLink className="h-3 w-3" />
+                                      {isOnline && <ExternalLink className="h-3 w-3" />}
                                     </span>
                                   </a>
                                 );
@@ -1949,15 +1959,13 @@ export default function App() {
             href={bottomAd.url}
             target="_blank"
             rel="noopener noreferrer"
+            onClick={(e) => {
+              if (!isOnline) e.preventDefault();
+            }}
             className="flex h-[60px] items-center justify-between gap-3 px-3.5 sm:px-5 bg-white hover:bg-[#FFF9F4] transition-colors"
           >
             <div className="flex items-center gap-3 min-w-0">
-              <img
-                src="/assets/aistudio/Vidsaver_logo_c04caae7.JPG"
-                alt="VidSaver"
-                referrerPolicy="no-referrer"
-                className="h-9 w-auto shrink-0 object-contain"
-              />
+              <VidSaverLogo className="h-9" />
               <div className="min-w-0">
                 <div className="flex items-center gap-1.5 text-[13px] font-bold text-[#1C1410] truncate">
                   <span className="truncate">{bottomAd.headline}</span>
@@ -1973,7 +1981,7 @@ export default function App() {
 
             <span className="inline-flex items-center gap-1 min-h-[34px] px-3.5 rounded-lg bg-[#EA580C] text-white text-xs font-bold whitespace-nowrap shrink-0">
               <span>{bottomAd.cta}</span>
-              <ExternalLink className="h-3 w-3" />
+              {isOnline && <ExternalLink className="h-3 w-3" />}
             </span>
           </a>
         );
@@ -2237,6 +2245,7 @@ export default function App() {
             const now = Date.now();
             lastAdClosedAtRef.current = now;
             lastActivityAtRef.current = now;
+            backStateRef.current.showFullPageAd = false;
             setShowFullPageAd(false);
             rotateScreenAds();
           }}

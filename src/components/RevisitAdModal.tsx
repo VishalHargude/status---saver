@@ -1,9 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ArrowRight, ExternalLink } from 'lucide-react';
 import { AppLogo } from './AppLogo';
+import { VidSaverLogo } from './VidSaverLogo';
 import { AdSenseSlot } from './AdSenseSlot';
 import { ADSENSE_SLOTS } from '../lib/adsense';
 import { getAdCreative } from '../data/adCreatives';
+import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { useLanguage } from '../i18n/LanguageContext';
 
 interface RevisitAdModalProps {
@@ -24,8 +26,11 @@ export const RevisitAdModal: React.FC<RevisitAdModalProps> = ({
   onComplete,
 }) => {
   const { t } = useLanguage();
+  const isOnline = useOnlineStatus();
   const totalMs = Math.max(1000, durationSeconds * 1000 || DEFAULT_DURATION_MS);
   const [elapsedMs, setElapsedMs] = useState<number>(0);
+  const [heroLoaded, setHeroLoaded] = useState<boolean>(false);
+  const [heroFailed, setHeroFailed] = useState<boolean>(false);
   const lastTickRef = useRef<number>(Date.now());
   const onCompleteRef = useRef(onComplete);
   onCompleteRef.current = onComplete;
@@ -68,6 +73,24 @@ export const RevisitAdModal: React.FC<RevisitAdModalProps> = ({
     didAutoCloseRef.current = false;
   }, [totalMs, adSeed]);
 
+  // Block Escape / Backspace / BrowserBack / arrow keys so user cannot bypass the 5s ad or navigate statuses behind it
+  useEffect(() => {
+    const handleKeyGuard = (e: KeyboardEvent) => {
+      if (
+        e.key === 'Escape' ||
+        e.key === 'Backspace' ||
+        e.key === 'BrowserBack' ||
+        e.key === 'ArrowLeft' ||
+        e.key === 'ArrowRight'
+      ) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    };
+    window.addEventListener('keydown', handleKeyGuard, true);
+    return () => window.removeEventListener('keydown', handleKeyGuard, true);
+  }, []);
+
   const remainingMs = Math.max(0, totalMs - elapsedMs);
   const secondsLeft = Math.ceil(remainingMs / 1000);
   const isReady = remainingMs <= 0;
@@ -87,6 +110,11 @@ export const RevisitAdModal: React.FC<RevisitAdModalProps> = ({
   }, [autoCloseWhenReady, isReady]);
 
   const creative = getAdCreative(adSeed);
+
+  useEffect(() => {
+    setHeroLoaded(false);
+    setHeroFailed(false);
+  }, [creative.heroImage]);
 
   return (
     <div
@@ -191,30 +219,44 @@ export const RevisitAdModal: React.FC<RevisitAdModalProps> = ({
               href={creative.url}
               target="_blank"
               rel="noopener noreferrer"
-              className="relative flex flex-1 flex-col justify-between overflow-hidden"
+              onClick={(e) => {
+                if (!isOnline) e.preventDefault();
+              }}
+              className="relative flex flex-1 flex-col justify-between overflow-hidden bg-gradient-to-br from-[#C2410C] via-[#7C2D12] to-[#1C100A]"
             >
-              <img
-                src={creative.heroImage}
-                alt="vidsaver.in"
-                referrerPolicy="no-referrer"
-                className="absolute inset-0 h-full w-full object-cover"
+              {/* Soft decorative glow behind content so offline view looks rich and intentional */}
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute -top-24 -right-24 h-80 w-80 rounded-full bg-[radial-gradient(circle,rgba(255,154,60,0.38)_0%,rgba(255,154,60,0)_70%)]"
               />
-              <div className="absolute inset-0 bg-gradient-to-b from-black/35 via-black/45 to-[#1C100A]/95" />
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute -bottom-28 -left-24 h-80 w-80 rounded-full bg-[radial-gradient(circle,rgba(234,88,12,0.32)_0%,rgba(234,88,12,0)_70%)]"
+              />
+
+              {isOnline && !heroFailed && (
+                <img
+                  src={creative.heroImage}
+                  alt=""
+                  referrerPolicy="no-referrer"
+                  onLoad={() => setHeroLoaded(true)}
+                  onError={() => setHeroFailed(true)}
+                  className={`absolute inset-0 h-full w-full object-cover transition-opacity duration-300 ${
+                    heroLoaded ? 'opacity-100' : 'opacity-0'
+                  }`}
+                />
+              )}
+              <div className="absolute inset-0 bg-gradient-to-b from-black/30 via-black/40 to-[#1C100A]/92" />
 
               <div className="relative z-10 flex items-center justify-between px-5 pt-4">
-                <span className="rounded-md bg-black/55 px-2.5 py-1 text-[11px] font-bold tracking-wider uppercase text-white">
+                <span className="rounded-md bg-black/45 px-2.5 py-1 text-[11px] font-bold tracking-wider uppercase text-white">
                   {creative.badge}
                 </span>
               </div>
 
               <div className="relative z-10 mx-auto w-full max-w-md px-5 pb-8 sm:pb-12 text-center space-y-5">
                 <div className="inline-flex items-center justify-center rounded-2xl bg-white px-5 py-3 shadow-xl">
-                  <img
-                    src="/assets/aistudio/Vidsaver_logo_c04caae7.JPG"
-                    alt="VidSaver"
-                    referrerPolicy="no-referrer"
-                    className="h-10 sm:h-12 w-auto object-contain"
-                  />
+                  <VidSaverLogo className="h-10 sm:h-12" />
                 </div>
 
                 <div className="space-y-2 text-white">
@@ -228,8 +270,8 @@ export const RevisitAdModal: React.FC<RevisitAdModalProps> = ({
 
                 <div className="pt-1">
                   <span className="inline-flex w-full sm:w-auto min-w-[220px] items-center justify-center gap-2 min-h-[48px] px-7 rounded-full bg-gradient-to-r from-[#FF7A18] to-[#EA580C] text-white text-sm sm:text-base font-bold shadow-xl">
-                    <span>{creative.cta} · vidsaver.in</span>
-                    <ExternalLink className="h-4 w-4" />
+                    <span>{creative.cta}</span>
+                    {isOnline && <ExternalLink className="h-4 w-4" />}
                   </span>
                 </div>
               </div>

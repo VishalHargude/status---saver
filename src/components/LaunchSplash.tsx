@@ -9,6 +9,8 @@ type SplashPhase = 'assembling' | 'locked' | 'exiting';
 export const LaunchSplash: React.FC<LaunchSplashProps> = ({ onComplete }) => {
   const [phase, setPhase] = useState<SplashPhase>('assembling');
   const [fastExit, setFastExit] = useState(false);
+  const [imgLoaded, setImgLoaded] = useState(false);
+  const [imgFailed, setImgFailed] = useState(false);
   const completedRef = useRef(false);
   const timersRef = useRef<number[]>([]);
 
@@ -253,19 +255,23 @@ export const LaunchSplash: React.FC<LaunchSplashProps> = ({ onComplete }) => {
             {/* Seamless Final Lock-In into Pre-Decoded High-Res App Icon + Diagonal Gloss Sheen */}
             <div
               className={`pointer-events-none absolute inset-[2px] overflow-hidden rounded-[27px] sm:rounded-[30px] ring-2 ring-white/45 transition-opacity duration-300 ease-out ${
-                isLockedOrExiting ? 'opacity-100' : 'opacity-0'
+                isLockedOrExiting && imgLoaded && !imgFailed ? 'opacity-100' : 'opacity-0'
               }`}
             >
-              <img
-                src="/status-saver-logo.png"
-                alt="Status Saver"
-                width={512}
-                height={512}
-                decoding="async"
-                draggable={false}
-                referrerPolicy="no-referrer"
-                className="h-full w-full object-cover"
-              />
+              {!imgFailed && (
+                <img
+                  src="/status-saver-logo.png"
+                  alt=""
+                  width={512}
+                  height={512}
+                  decoding="async"
+                  draggable={false}
+                  referrerPolicy="no-referrer"
+                  onLoad={() => setImgLoaded(true)}
+                  onError={() => setImgFailed(true)}
+                  className="h-full w-full object-cover"
+                />
+              )}
               <div
                 aria-hidden="true"
                 className="splash-logo-sheen absolute inset-y-0 left-0 w-1/2 bg-gradient-to-r from-transparent via-white/60 to-transparent"

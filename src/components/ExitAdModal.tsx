@@ -1,8 +1,10 @@
 import React from 'react';
 import { ExternalLink, LogOut, RotateCcw } from 'lucide-react';
 import { AdSenseSlot } from './AdSenseSlot';
+import { VidSaverLogo } from './VidSaverLogo';
 import { ADSENSE_SLOTS } from '../lib/adsense';
 import { getAdCreative } from '../data/adCreatives';
+import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { useLanguage } from '../i18n/LanguageContext';
 
 interface ExitAdModalProps {
@@ -17,6 +19,7 @@ export const ExitAdModal: React.FC<ExitAdModalProps> = ({
   onExit,
 }) => {
   const { t } = useLanguage();
+  const isOnline = useOnlineStatus();
   const creative = getAdCreative(adSeed + 2);
 
   return (
@@ -41,19 +44,17 @@ export const ExitAdModal: React.FC<ExitAdModalProps> = ({
                 href={creative.url}
                 target="_blank"
                 rel="noopener noreferrer"
+                onClick={(e) => {
+                  if (!isOnline) e.preventDefault();
+                }}
                 className="flex min-h-[250px] flex-col justify-between bg-white p-4 hover:bg-[#FFF9F4] transition-colors"
               >
                 <div className="flex items-center justify-between text-[11px] font-bold text-[#C2410C]">
                   <span>{creative.badge}</span>
-                  <ExternalLink className="h-3.5 w-3.5" />
+                  {isOnline && <ExternalLink className="h-3.5 w-3.5" />}
                 </div>
                 <div className="my-3 flex flex-col items-center text-center gap-2.5">
-                  <img
-                    src="/assets/aistudio/Vidsaver_logo_c04caae7.JPG"
-                    alt="VidSaver"
-                    referrerPolicy="no-referrer"
-                    className="h-12 w-auto object-contain"
-                  />
+                  <VidSaverLogo className="h-12" />
                   <div>
                     <p className="text-base font-bold text-[#1C1410]">{creative.headline}</p>
                     <p className="mt-1 text-xs text-[#6B5446] leading-relaxed">
@@ -62,8 +63,8 @@ export const ExitAdModal: React.FC<ExitAdModalProps> = ({
                   </div>
                 </div>
                 <span className="inline-flex w-full items-center justify-center gap-1.5 min-h-[38px] rounded-xl bg-[#EA580C] text-white text-xs font-bold">
-                  <span>{creative.cta} · vidsaver.in</span>
-                  <ExternalLink className="h-3.5 w-3.5" />
+                  <span>{creative.cta}</span>
+                  {isOnline && <ExternalLink className="h-3.5 w-3.5" />}
                 </span>
               </a>
             }

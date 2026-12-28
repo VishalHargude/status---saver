@@ -354,6 +354,7 @@ class MainActivity : AppCompatActivity() {
         // Never exit the app directly on hardware/gesture Back press; delegate to in-app Back handler
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
+                if (isShowingNativeAd) return
                 if (::webView.isInitialized) {
                     webView.evaluateJavascript(
                         "window.__handleAppBack && window.__handleAppBack();",
@@ -527,11 +528,27 @@ class MainActivity : AppCompatActivity() {
                     attemptedOfflineCacheReload = false
                     return false
                 }
+                if (scheme == "app-retry") {
+                    showingOfflinePage = false
+                    attemptedOfflineCacheReload = false
+                    if (isNetworkAvailable()) {
+                        view?.settings?.cacheMode = WebSettings.LOAD_DEFAULT
+                        view?.loadUrl(appUrl)
+                    } else {
+                        view?.settings?.cacheMode = WebSettings.LOAD_CACHE_ELSE_NETWORK
+                        view?.loadUrl(appUrl)
+                    }
+                    return true
+                }
                 if (scheme == "mailto") {
                     openEmailIntentFromUri(uri)
                     return true
                 }
                 if (scheme != "https" && scheme != "http") {
+                    return true
+                }
+                // Never kick user out to Chrome's offline error screen when there is no internet
+                if (!isNetworkAvailable()) {
                     return true
                 }
                 return try {
@@ -2254,7 +2271,7 @@ class MainActivity : AppCompatActivity() {
               <style>
                 body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#FFF8F3;font-family:sans-serif;color:#1C1410;padding:24px;box-sizing:border-box;}
                 .card{max-width:340px;width:100%;background:#fff;border:1px solid #F5D4BC;border-radius:24px;padding:28px 22px;text-align:center;box-shadow:0 8px 24px rgba(234,88,12,.08);}
-                .badge{width:64px;height:64px;border-radius:18px;background:#EA580C;color:#fff;display:flex;align-items:center;justify-content:center;margin:0 auto 16px;font-size:28px;font-weight:800;}
+                .logo{width:72px;height:72px;margin:0 auto 14px;display:block;border-radius:18px;overflow:hidden;box-shadow:0 4px 12px rgba(234,88,12,.2);}
                 h1{margin:0 0 8px;font-size:22px;color:#EA580C;}
                 p{margin:0 0 20px;font-size:14px;line-height:1.5;color:#5C4A3F;}
                 a.btn{display:inline-flex;align-items:center;justify-content:center;min-height:46px;padding:0 28px;border-radius:14px;background:#EA580C;color:#fff;font-weight:700;font-size:15px;text-decoration:none;}
@@ -2263,10 +2280,16 @@ class MainActivity : AppCompatActivity() {
             </head>
             <body>
               <div class="card">
-                <div class="badge">S</div>
+                <svg class="logo" viewBox="0 0 512 512" xmlns="http://www.w3.org/2000/svg" fill="none">
+                  <rect width="512" height="512" fill="#EA580C"/>
+                  <circle cx="256" cy="256" r="184" stroke="#FFD0A6" stroke-opacity="0.72" stroke-width="18" stroke-dasharray="235 34 150 34 235 34" stroke-linecap="round"/>
+                  <path d="M256 108c-82 0-148 64-148 144 0 28 8 54 22 76l-18 68 72-18c22 12 46 18 72 18 82 0 148-64 148-144s-66-144-148-144Z" fill="#FFFFFF"/>
+                  <path d="M256 176v104m0 0-42-42m42 42 42-42" stroke="#EA580C" stroke-width="28" stroke-linecap="round" stroke-linejoin="round"/>
+                  <path d="M188 308v10c0 12 10 22 22 22h92c12 0 22-10 22-22v-10" stroke="#EA580C" stroke-width="24" stroke-linecap="round" stroke-linejoin="round"/>
+                </svg>
                 <h1>Status Saver</h1>
-                <p>No internet connection right now. Please connect once so offline mode saves to your phone, then you can view and save WhatsApp statuses anytime without internet.</p>
-                <a class="btn" href="$appUrl">Try Again</a>
+                <p>Please turn on mobile data or Wi-Fi once to finish setup. After that, you can view and save WhatsApp statuses anytime offline.</p>
+                <a class="btn" href="app-retry://reload">Try Again</a>
                 <div class="sub">Powered By Bharat Tools</div>
               </div>
             </body>

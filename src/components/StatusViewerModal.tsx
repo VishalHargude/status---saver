@@ -21,6 +21,7 @@ import {
   playMenuOpenSound,
 } from '../lib/uiSounds';
 import { AppLogo } from './AppLogo';
+import { VidSaverLogo } from './VidSaverLogo';
 import { AdSenseSlot } from './AdSenseSlot';
 import { ADSENSE_SLOTS } from '../lib/adsense';
 import { getAdCreative } from '../data/adCreatives';
@@ -1115,15 +1116,13 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
                   href={viewerBottomAd.url}
                   target="_blank"
                   rel="noopener noreferrer"
+                  onClick={(e) => {
+                    if (typeof navigator !== 'undefined' && !navigator.onLine) e.preventDefault();
+                  }}
                   className="flex h-[60px] items-center justify-between gap-3 px-3.5 sm:px-6 bg-white hover:bg-[#FFF9F4] transition-colors"
                 >
                   <div className="flex items-center gap-3 min-w-0">
-                    <img
-                      src="/assets/aistudio/Vidsaver_logo_c04caae7.JPG"
-                      alt="VidSaver"
-                      referrerPolicy="no-referrer"
-                      className="h-9 w-auto shrink-0 object-contain"
-                    />
+                    <VidSaverLogo className="h-9" />
                     <div className="min-w-0">
                       <div className="flex items-center gap-1.5 text-[13px] font-bold text-[#1C1410] truncate">
                         <span className="truncate">{viewerBottomAd.headline}</span>
