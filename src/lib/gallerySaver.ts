@@ -36,6 +36,17 @@ declare global {
       shareAppLink?: (title: string, text: string) => boolean;
       openEmailComposer?: (toEmail: string, subject: string, body: string) => boolean;
       hasNativeBannerAd?: () => boolean;
+      hasNativeViewerAd?: () => boolean;
+      showNativeViewerAd?: (
+        leftCss: number,
+        topCss: number,
+        widthCss: number,
+        heightCss: number,
+        viewportW: number,
+        viewportH: number,
+        adIndex: number
+      ) => boolean;
+      hideNativeViewerAd?: () => void;
       showInterstitialAd?: () => boolean;
       isInterstitialShowing?: () => boolean;
       setBottomBannerSuppressed?: (suppressed: boolean) => void;
@@ -49,6 +60,7 @@ declare global {
     };
     __nativeAdMobBannerLoaded?: boolean;
     __nativeAdMobInlineLoaded?: boolean;
+    __nativeAdMobViewerLoaded?: boolean;
     __syncInlineAdSlots?: () => void;
     __handleAppBack?: () => boolean;
     __onAppRevisit?: (awayMs: number) => void;

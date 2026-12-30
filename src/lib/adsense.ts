@@ -26,6 +26,7 @@ let scriptInjected = false;
 
 export function ensureAdSenseScriptLoaded(): void {
   if (scriptInjected || typeof document === 'undefined') return;
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return;
   if (!/^ca-pub-\d{10,20}$/.test(ADSENSE_CLIENT)) return;
 
   scriptInjected = true;
@@ -45,6 +46,10 @@ export function ensureAdSenseScriptLoaded(): void {
     script.async = true;
     script.src = `https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=${encodeURIComponent(ADSENSE_CLIENT)}`;
     script.crossOrigin = 'anonymous';
+    script.onerror = () => {
+      scriptInjected = false;
+      script.remove();
+    };
     document.head.appendChild(script);
   }
 }

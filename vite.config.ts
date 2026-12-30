@@ -20,6 +20,7 @@ export default defineConfig(() => {
           'pwa-192x192.png',
           'pwa-512x512.png',
           'pwa-maskable-512x512.png',
+          'assets/aistudio/Vidsaver_logo_c04caae7.JPG',
           'screenshots/mobile-home.jpg',
           'screenshots/mobile-viewer.jpg',
           'screenshots/desktop-home.jpg',
@@ -117,7 +118,15 @@ export default defineConfig(() => {
           skipWaiting: true,
           clientsClaim: true,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,jpg,JPG,jpeg,JPEG,webp,WEBP,PNG,woff,woff2}'],
-          globIgnores: ['playstore/**', 'playstore-feature-banner.png', 'playstore-kit.html'],
+          globIgnores: [
+            'playstore/**',
+            'playstore-feature-banner.png',
+            'playstore-kit.html',
+            'assets/aistudio/Capture_*',
+            'assets/aistudio/ds_*',
+            'assets/aistudio/dss_*',
+            'assets/aistudio/*.mp4',
+          ],
           navigateFallbackDenylist: [/^\/(?:privacy-policy|terms|playstore-kit)\.html$/i, /^\/playstore\//i, /\.(?:txt|xml|json)$/i],
           runtimeCaching: [
             {

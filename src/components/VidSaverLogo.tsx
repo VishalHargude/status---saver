@@ -2,18 +2,27 @@ import React, { useState } from 'react';
 
 interface VidSaverLogoProps {
   className?: string;
+  compact?: boolean;
 }
 
-export const VidSaverLogo: React.FC<VidSaverLogoProps> = ({ className = 'h-9' }) => {
+export const VidSaverLogo: React.FC<VidSaverLogoProps> = ({
+  className = 'h-9',
+  compact = false,
+}) => {
   const [loaded, setLoaded] = useState(false);
   const [failed, setFailed] = useState(false);
 
   return (
-    <span className={`relative inline-flex shrink-0 items-center justify-center ${className}`}>
-      {/* Guaranteed 100% offline inline brand mark — never shows broken image or alt text */}
+    <span className={`relative inline-flex shrink-0 items-center justify-center overflow-hidden ${className}`}>
+      {/* Guaranteed 100% offline inline brand mark — never shows broken image, clipped text, or alt text */}
       {(!loaded || failed) && (
         <span className="inline-flex h-full items-center gap-1.5 select-none">
-          <svg viewBox="0 0 36 36" aria-hidden="true" className="h-[88%] w-auto shrink-0" fill="none">
+          <svg
+            viewBox="0 0 36 36"
+            aria-hidden="true"
+            className={compact ? 'h-full w-full shrink-0' : 'h-[88%] w-auto shrink-0'}
+            fill="none"
+          >
             <rect width="36" height="36" rx="9" fill="#EA580C" />
             <path
               d="M9 11l6.2 14L20 11"
@@ -30,9 +39,11 @@ export const VidSaverLogo: React.FC<VidSaverLogoProps> = ({ className = 'h-9' })
               strokeLinejoin="round"
             />
           </svg>
-          <span className="font-extrabold tracking-tight text-[#1C1410] leading-none text-[14px]">
-            Vid<span className="text-[#EA580C]">Saver</span>
-          </span>
+          {!compact && (
+            <span className="font-extrabold tracking-tight text-[#1C1410] leading-none text-[14px]">
+              Vid<span className="text-[#EA580C]">Saver</span>
+            </span>
+          )}
         </span>
       )}
 

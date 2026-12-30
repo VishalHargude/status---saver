@@ -11,9 +11,11 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Point
+import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.media.MediaMetadataRetriever
 import android.net.ConnectivityManager
+import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
@@ -23,6 +25,8 @@ import android.os.storage.StorageManager
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.provider.Settings
+import android.text.TextUtils
+import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -38,8 +42,12 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.Button
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.RatingBar
+import android.widget.TextView
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
@@ -50,17 +58,25 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.google.android.gms.ads.AdError
 import com.google.android.gms.ads.AdListener
+import com.google.android.gms.ads.AdLoader
 import com.google.android.gms.ads.AdRequest
 import com.google.android.gms.ads.AdSize
 import com.google.android.gms.ads.AdView
 import com.google.android.gms.ads.FullScreenContentCallback
 import com.google.android.gms.ads.LoadAdError
 import com.google.android.gms.ads.MobileAds
+import com.google.android.gms.ads.VideoOptions
 import com.google.android.gms.ads.interstitial.InterstitialAd
 import com.google.android.gms.ads.interstitial.InterstitialAdLoadCallback
+import com.google.android.gms.ads.nativead.AdChoicesView
+import com.google.android.gms.ads.nativead.MediaView
+import com.google.android.gms.ads.nativead.NativeAd
+import com.google.android.gms.ads.nativead.NativeAdOptions
+import com.google.android.gms.ads.nativead.NativeAdView
 import org.json.JSONArray
 import org.json.JSONObject
 import android.util.LruCache
+import java.util.ArrayDeque
 import java.io.BufferedInputStream
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
@@ -72,6 +88,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Status Saver — Ultra-Fast Native Android Standalone APK
@@ -88,8 +105,20 @@ class MainActivity : AppCompatActivity() {
     private lateinit var contentContainer: FrameLayout
     private lateinit var webView: WebView
     private lateinit var adBannerContainer: FrameLayout
+    private lateinit var nativeViewerAdContainer: FrameLayout
     private lateinit var navBarSpacer: View
     private var adView: AdView? = null
+    private val nativeAdPool = ArrayDeque<NativeAd>()
+    private val nativeAdsLock = Any()
+    private var displayedNativeAd: NativeAd? = null
+    private var displayedNativeAdIndex: Int = -1
+    @Volatile
+    private var isLoadingNativeAd: Boolean = false
+    private var nativeAdLoadStartedAtMs: Long = 0L
+    private var nativeAdRetryCount: Int = 0
+    @Volatile
+    private var isNativeViewerAdRequested: Boolean = false
+    private val nativeViewerAdSeq = AtomicLong(0L)
     @Volatile
     private var pendingPostShareAd: Boolean = false
     @Volatile
@@ -146,6 +175,7 @@ class MainActivity : AppCompatActivity() {
     private var usedFallbackUrl: Boolean = false
     private var attemptedOfflineCacheReload: Boolean = false
     private var showingOfflinePage: Boolean = false
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
     @Volatile
     private var isNativeBannerLoaded: Boolean = false
@@ -296,7 +326,18 @@ class MainActivity : AppCompatActivity() {
             )
         }
 
+        // Native AdMob Advanced overlay container — strictly positioned inside Sponsored viewer slide when requested
+        nativeViewerAdContainer = FrameLayout(this).apply {
+            setBackgroundColor(Color.TRANSPARENT)
+            visibility = View.GONE
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        }
+
         contentContainer.addView(webView)
+        contentContainer.addView(nativeViewerAdContainer)
         contentContainer.addView(adBannerContainer)
 
         navBarSpacer = View(this).apply {
@@ -371,6 +412,7 @@ class MainActivity : AppCompatActivity() {
             }
         }, 1600L)
         webView.loadUrl(appUrl)
+        registerNetworkMonitor()
 
         // First-time launch: open Android's "Use this folder" directly on WhatsApp .Statuses upfront
         if (!hasPersistedPermission() && !hasAutoPromptedFolder) {
@@ -592,6 +634,28 @@ class MainActivity : AppCompatActivity() {
                 }
             }
 
+            override fun onReceivedHttpError(
+                view: WebView?,
+                request: WebResourceRequest?,
+                errorResponse: WebResourceResponse?
+            ) {
+                super.onReceivedHttpError(view, request, errorResponse)
+                if (request?.isForMainFrame != true) return
+                val code = errorResponse?.statusCode ?: 0
+                if (code >= 500 || !isNetworkAvailable()) {
+                    if (isNetworkAvailable() && !usedFallbackUrl && request.url?.host == appHost) {
+                        usedFallbackUrl = true
+                        view?.loadUrl(fallbackAppUrl)
+                        return
+                    }
+                    if (view != null && !isNetworkAvailable()) {
+                        showBrandedOfflinePage(view)
+                    } else if (view != null && code >= 500) {
+                        showBrandedOfflinePage(view)
+                    }
+                }
+            }
+
             override fun shouldInterceptRequest(
                 view: WebView?,
                 request: WebResourceRequest?
@@ -735,12 +799,18 @@ class MainActivity : AppCompatActivity() {
         if (isLoadingInterstitial && now - interstitialLoadStartedAtMs > 20_000L) {
             isLoadingInterstitial = false
         }
+        if (isLoadingNativeAd && now - nativeAdLoadStartedAtMs > 20_000L) {
+            isLoadingNativeAd = false
+        }
         if (onlineNow && isMobileAdsInitialized) {
             if (!isNativeBannerLoaded && !isLoadingBanner) {
                 loadNativeBottomBanner()
             }
             if (interstitialAd == null && !isLoadingInterstitial) {
                 loadInterstitialAd()
+            }
+            if (getNativeAdPoolSize() < 2 && !isLoadingNativeAd) {
+                preloadNativeViewerAd()
             }
         }
         updateBannerVisibility()
@@ -806,9 +876,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        unregisterNetworkMonitor()
         adView?.destroy()
         adView = null
         interstitialAd = null
+        destroyAllNativeAds()
         try {
             if (::webView.isInitialized) {
                 if (::contentContainer.isInitialized) {
@@ -845,6 +917,7 @@ class MainActivity : AppCompatActivity() {
                         if (!isFinishing && !isDestroyed) {
                             loadNativeBottomBanner()
                             loadInterstitialAd()
+                            preloadNativeViewerAd()
                         }
                     }
                 }
@@ -852,6 +925,545 @@ class MainActivity : AppCompatActivity() {
                 // AdMob unavailable
             }
         }
+    }
+
+    private fun registerNetworkMonitor() {
+        if (networkCallback != null) return
+        try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+            val callback = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    runOnUiThread {
+                        if (isFinishing || isDestroyed) return@runOnUiThread
+                        if (::webView.isInitialized) {
+                            webView.settings.cacheMode = WebSettings.LOAD_DEFAULT
+                            if (showingOfflinePage) {
+                                showingOfflinePage = false
+                                attemptedOfflineCacheReload = false
+                                webView.loadUrl(if (usedFallbackUrl) fallbackAppUrl else appUrl)
+                            }
+                        }
+                        if (isMobileAdsInitialized) {
+                            if (!isNativeBannerLoaded && !isLoadingBanner) {
+                                loadNativeBottomBanner()
+                            }
+                            if (interstitialAd == null && !isLoadingInterstitial) {
+                                loadInterstitialAd()
+                            }
+                            if (getNativeAdPoolSize() < 2 && !isLoadingNativeAd) {
+                                preloadNativeViewerAd()
+                            }
+                        }
+                    }
+                }
+            }
+            cm.registerDefaultNetworkCallback(callback)
+            networkCallback = callback
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun unregisterNetworkMonitor() {
+        val cb = networkCallback ?: return
+        networkCallback = null
+        try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+            cm.unregisterNetworkCallback(cb)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun getNativeAdPoolSize(): Int = synchronized(nativeAdsLock) { nativeAdPool.size }
+
+    private fun hasAvailableNativeViewerAd(): Boolean = synchronized(nativeAdsLock) {
+        displayedNativeAd != null || nativeAdPool.isNotEmpty()
+    }
+
+    private fun destroyAllNativeAds() {
+        val toDestroy = mutableListOf<NativeAd>()
+        synchronized(nativeAdsLock) {
+            displayedNativeAd?.let { toDestroy.add(it) }
+            displayedNativeAd = null
+            displayedNativeAdIndex = -1
+            while (nativeAdPool.isNotEmpty()) {
+                toDestroy.add(nativeAdPool.removeFirst())
+            }
+        }
+        for (ad in toDestroy) {
+            try {
+                ad.destroy()
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    private fun notifyWebNativeViewerAdState(loaded: Boolean) {
+        if (!::webView.isInitialized) return
+        webView.post {
+            webView.evaluateJavascript(
+                "window.__nativeAdMobViewerLoaded=$loaded;window.dispatchEvent(new CustomEvent('native-admob-viewer',{detail:{loaded:$loaded}}));",
+                null
+            )
+        }
+    }
+
+    private fun preloadNativeViewerAd() {
+        if (isFinishing || isDestroyed || !isMobileAdsInitialized || isLoadingNativeAd) return
+        if (!isNetworkAvailable()) return
+        if (getNativeAdPoolSize() >= 2) return
+
+        isLoadingNativeAd = true
+        nativeAdLoadStartedAtMs = System.currentTimeMillis()
+        try {
+            val videoOptions = VideoOptions.Builder()
+                .setStartMuted(true)
+                .build()
+            val adOptions = NativeAdOptions.Builder()
+                .setVideoOptions(videoOptions)
+                .setAdChoicesPlacement(NativeAdOptions.ADCHOICES_TOP_RIGHT)
+                .build()
+
+            val adLoader = AdLoader.Builder(this, ADMOB_NATIVE_ID)
+                .forNativeAd { loadedAd ->
+                    if (isFinishing || isDestroyed) {
+                        try {
+                            loadedAd.destroy()
+                        } catch (_: Throwable) {
+                        }
+                        isLoadingNativeAd = false
+                        return@forNativeAd
+                    }
+                    isLoadingNativeAd = false
+                    nativeAdRetryCount = 0
+                    synchronized(nativeAdsLock) {
+                        nativeAdPool.addLast(loadedAd)
+                    }
+                    notifyWebNativeViewerAdState(true)
+                    // Keep pool warm with 2 ready Native Ads for seamless swiping
+                    if (getNativeAdPoolSize() < 2 && isNetworkAvailable()) {
+                        rootLayout.postDelayed({ preloadNativeViewerAd() }, 1200L)
+                    }
+                }
+                .withAdListener(object : AdListener() {
+                    override fun onAdFailedToLoad(loadAdError: LoadAdError) {
+                        isLoadingNativeAd = false
+                        nativeAdRetryCount += 1
+                        notifyWebNativeViewerAdState(hasAvailableNativeViewerAd())
+                        val retryDelayMs = when {
+                            nativeAdRetryCount <= 2 -> 3_000L
+                            nativeAdRetryCount <= 5 -> 6_000L
+                            else -> 12_000L
+                        }
+                        if (::rootLayout.isInitialized && isNetworkAvailable()) {
+                            rootLayout.postDelayed({ preloadNativeViewerAd() }, retryDelayMs)
+                        }
+                    }
+                })
+                .withNativeAdOptions(adOptions)
+                .build()
+
+            adLoader.loadAd(AdRequest.Builder().build())
+        } catch (_: Exception) {
+            isLoadingNativeAd = false
+        }
+    }
+
+    private fun buildNativeViewerAdView(ad: NativeAd): NativeAdView {
+        val density = resources.displayMetrics.density
+        fun dp(v: Int): Int = (v * density).toInt()
+
+        val cardBg = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(18).toFloat()
+            setColor(Color.parseColor("#181512"))
+            setStroke(dp(1), Color.parseColor("#2AFFFFFF"))
+        }
+
+        val adViewRoot = NativeAdView(this).apply {
+            background = cardBg
+            clipToOutline = true
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        }
+
+        val column = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        }
+
+        // Top media region (video/image rendered directly by Google Mobile Ads SDK)
+        val mediaFrame = FrameLayout(this).apply {
+            setBackgroundColor(Color.parseColor("#100E0C"))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                0,
+                1f
+            )
+        }
+
+        val mediaView = MediaView(this).apply {
+            setImageScaleType(ImageView.ScaleType.FIT_CENTER)
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                Gravity.CENTER
+            )
+        }
+        mediaFrame.addView(mediaView)
+
+        val adBadge = TextView(this).apply {
+            text = "Ad"
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(dp(8), dp(3), dp(8), dp(3))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(6).toFloat()
+                setColor(Color.parseColor("#B3000000"))
+            }
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP or Gravity.START
+            ).apply {
+                setMargins(dp(12), dp(12), 0, 0)
+            }
+        }
+        mediaFrame.addView(adBadge)
+
+        val adChoices = AdChoicesView(this).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP or Gravity.END
+            ).apply {
+                setMargins(0, dp(10), dp(10), 0)
+            }
+        }
+        mediaFrame.addView(adChoices)
+
+        // Bottom info + CTA block
+        val infoBlock = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.parseColor("#1B1815"))
+            setPadding(dp(16), dp(14), dp(16), dp(16))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+
+        val headerRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+
+        val iconView = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            clipToOutline = true
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(12).toFloat()
+                setColor(Color.WHITE)
+            }
+            setPadding(dp(3), dp(3), dp(3), dp(3))
+            layoutParams = LinearLayout.LayoutParams(dp(48), dp(48)).apply {
+                marginEnd = dp(12)
+            }
+        }
+
+        val textCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                0,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                1f
+            )
+        }
+
+        val headlineView = TextView(this).apply {
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+            typeface = Typeface.DEFAULT_BOLD
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+
+        val metaRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(2)
+            }
+        }
+
+        val advertiserView = TextView(this).apply {
+            setTextColor(Color.parseColor("#FFA366"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                marginEnd = dp(8)
+            }
+        }
+
+        val ratingBar = RatingBar(this, null, android.R.attr.ratingBarStyleSmall).apply {
+            numStars = 5
+            stepSize = 0.5f
+            setIsIndicator(true)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+
+        val bodyView = TextView(this).apply {
+            setTextColor(Color.parseColor("#D6CFC7"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(8)
+            }
+        }
+
+        val ctaButton = Button(this).apply {
+            isAllCaps = true
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            typeface = Typeface.DEFAULT_BOLD
+            stateListAnimator = null
+            background = GradientDrawable(
+                GradientDrawable.Orientation.LEFT_RIGHT,
+                intArrayOf(Color.parseColor("#FF7A18"), Color.parseColor("#EA580C"))
+            ).apply {
+                cornerRadius = dp(24).toFloat()
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(48)
+            ).apply {
+                topMargin = dp(14)
+            }
+        }
+
+        metaRow.addView(advertiserView)
+        metaRow.addView(ratingBar)
+        textCol.addView(headlineView)
+        textCol.addView(metaRow)
+        headerRow.addView(iconView)
+        headerRow.addView(textCol)
+        infoBlock.addView(headerRow)
+        infoBlock.addView(bodyView)
+        infoBlock.addView(ctaButton)
+        column.addView(mediaFrame)
+        column.addView(infoBlock)
+        adViewRoot.addView(column)
+
+        // Bind required Google AdMob NativeAd asset views
+        adViewRoot.mediaView = mediaView
+        adViewRoot.adChoicesView = adChoices
+        adViewRoot.iconView = iconView
+        adViewRoot.headlineView = headlineView
+        adViewRoot.bodyView = bodyView
+        adViewRoot.advertiserView = advertiserView
+        adViewRoot.starRatingView = ratingBar
+        adViewRoot.callToActionView = ctaButton
+
+        headlineView.text = ad.headline
+        if (ad.mediaContent != null) {
+            mediaView.mediaContent = ad.mediaContent
+            mediaView.visibility = View.VISIBLE
+        } else {
+            mediaView.visibility = View.GONE
+        }
+
+        val icon = ad.icon
+        if (icon != null && icon.drawable != null) {
+            iconView.setImageDrawable(icon.drawable)
+            iconView.visibility = View.VISIBLE
+        } else {
+            iconView.visibility = View.GONE
+        }
+
+        val body = ad.body
+        if (!body.isNullOrBlank()) {
+            bodyView.text = body
+            bodyView.visibility = View.VISIBLE
+        } else {
+            bodyView.visibility = View.GONE
+        }
+
+        val advertiser = ad.advertiser
+        if (!advertiser.isNullOrBlank()) {
+            advertiserView.text = advertiser
+            advertiserView.visibility = View.VISIBLE
+        } else {
+            advertiserView.visibility = View.GONE
+        }
+
+        val rating = ad.starRating
+        if (rating != null && rating > 0.0) {
+            ratingBar.rating = rating.toFloat()
+            ratingBar.visibility = View.VISIBLE
+        } else {
+            ratingBar.visibility = View.GONE
+        }
+
+        if (advertiserView.visibility == View.GONE && ratingBar.visibility == View.GONE) {
+            metaRow.visibility = View.GONE
+        }
+
+        val cta = ad.callToAction
+        if (!cta.isNullOrBlank()) {
+            ctaButton.text = cta
+            ctaButton.visibility = View.VISIBLE
+        } else {
+            ctaButton.visibility = View.GONE
+        }
+
+        adViewRoot.setNativeAd(ad)
+        return adViewRoot
+    }
+
+    private fun hideNativeViewerAdOverlay() {
+        nativeViewerAdSeq.incrementAndGet()
+        isNativeViewerAdRequested = false
+        if (!::nativeViewerAdContainer.isInitialized) return
+        nativeViewerAdContainer.visibility = View.GONE
+    }
+
+    private fun showNativeViewerAdOverlay(
+        leftCss: Float,
+        topCss: Float,
+        widthCss: Float,
+        heightCss: Float,
+        viewportW: Float,
+        viewportH: Float,
+        adIndex: Int
+    ): Boolean {
+        if (isFinishing || isDestroyed || isShowingNativeAd || !::nativeViewerAdContainer.isInitialized) {
+            return false
+        }
+        val reqSeq = nativeViewerAdSeq.incrementAndGet()
+        isNativeViewerAdRequested = true
+
+        // Thread-safely pick a fresh NativeAd from pool when moving to a new Sponsored slide
+        var activeAd: NativeAd?
+        var swappedFresh: NativeAd? = null
+        var previousToDestroy: NativeAd? = null
+        synchronized(nativeAdsLock) {
+            activeAd = displayedNativeAd
+            val needsFreshAd = activeAd == null || displayedNativeAdIndex != adIndex
+            if (needsFreshAd) {
+                val nextFromPool = if (nativeAdPool.isNotEmpty()) nativeAdPool.removeFirst() else null
+                if (nextFromPool != null) {
+                    previousToDestroy = displayedNativeAd
+                    displayedNativeAd = nextFromPool
+                    displayedNativeAdIndex = adIndex
+                    activeAd = nextFromPool
+                    swappedFresh = nextFromPool
+                }
+            }
+        }
+
+        if (activeAd == null) {
+            runOnUiThread {
+                if (nativeViewerAdSeq.get() == reqSeq) {
+                    nativeViewerAdContainer.visibility = View.GONE
+                }
+                preloadNativeViewerAd()
+            }
+            return false
+        }
+
+        val adToRender = swappedFresh ?: activeAd!!
+        val isFreshSwap = swappedFresh != null
+        val oldAd = previousToDestroy
+        runOnUiThread {
+            if (isFreshSwap) {
+                nativeViewerAdContainer.removeAllViews()
+                if (oldAd != null && oldAd !== adToRender) {
+                    try {
+                        oldAd.destroy()
+                    } catch (_: Throwable) {
+                    }
+                }
+            }
+            if (
+                isFinishing ||
+                isDestroyed ||
+                nativeViewerAdSeq.get() != reqSeq ||
+                !isNativeViewerAdRequested ||
+                isShowingNativeAd
+            ) {
+                if (nativeViewerAdSeq.get() == reqSeq) {
+                    nativeViewerAdContainer.visibility = View.GONE
+                }
+                return@runOnUiThread
+            }
+            if (isFreshSwap || nativeViewerAdContainer.childCount == 0) {
+                nativeViewerAdContainer.removeAllViews()
+                nativeViewerAdContainer.addView(buildNativeViewerAdView(adToRender))
+            }
+            applyNativeViewerAdBounds(leftCss, topCss, widthCss, heightCss, viewportW, viewportH)
+            nativeViewerAdContainer.visibility = View.VISIBLE
+            if (getNativeAdPoolSize() < 2 && isNetworkAvailable()) {
+                preloadNativeViewerAd()
+            }
+        }
+        return true
+    }
+
+    private fun applyNativeViewerAdBounds(
+        leftCss: Float,
+        topCss: Float,
+        widthCss: Float,
+        heightCss: Float,
+        viewportW: Float,
+        viewportH: Float
+    ) {
+        val cw = if (contentContainer.width > 0) contentContainer.width.toFloat() else resources.displayMetrics.widthPixels.toFloat()
+        val ch = if (contentContainer.height > 0) contentContainer.height.toFloat() else resources.displayMetrics.heightPixels.toFloat()
+        val scaleX = if (viewportW > 0f) cw / viewportW else resources.displayMetrics.density
+        val scaleY = if (viewportH > 0f) ch / viewportH else resources.displayMetrics.density
+
+        val leftPx = (leftCss * scaleX).toInt().coerceAtLeast(0)
+        val topPx = (topCss * scaleY).toInt().coerceAtLeast(0)
+        val widthPx = (widthCss * scaleX).toInt().coerceAtLeast(1).coerceAtMost((cw.toInt() - leftPx).coerceAtLeast(1))
+        val heightPx = (heightCss * scaleY).toInt().coerceAtLeast(1).coerceAtMost((ch.toInt() - topPx).coerceAtLeast(1))
+
+        val lp = (nativeViewerAdContainer.layoutParams as? FrameLayout.LayoutParams)
+            ?: FrameLayout.LayoutParams(widthPx, heightPx, Gravity.TOP or Gravity.START)
+        lp.gravity = Gravity.TOP or Gravity.START
+        lp.leftMargin = leftPx
+        lp.topMargin = topPx
+        lp.width = widthPx
+        lp.height = heightPx
+        nativeViewerAdContainer.layoutParams = lp
     }
 
     private fun loadInterstitialAd() {
@@ -905,11 +1517,13 @@ class MainActivity : AppCompatActivity() {
                 isShowingNativeAd = false
                 return@runOnUiThread
             }
-            // Immediately pause any playing HTML5 video/audio in WebView BEFORE showing AdMob Interstitial!
+            // Immediately hide any native viewer overlay and pause HTML5 video/audio BEFORE showing AdMob Interstitial!
+            hideNativeViewerAdOverlay()
             pauseWebMediaPlayback()
             readyAd.fullScreenContentCallback = object : FullScreenContentCallback() {
                 override fun onAdShowedFullScreenContent() {
                     isShowingNativeAd = true
+                    hideNativeViewerAdOverlay()
                     pauseWebMediaPlayback()
                     // Pre-load the NEXT interstitial immediately while user views this one!
                     loadInterstitialAd()
@@ -2851,6 +3465,30 @@ class MainActivity : AppCompatActivity() {
         }
 
         @JavascriptInterface
+        fun hasNativeViewerAd(): Boolean = hasAvailableNativeViewerAd()
+
+        @JavascriptInterface
+        fun showNativeViewerAd(
+            leftCss: Float,
+            topCss: Float,
+            widthCss: Float,
+            heightCss: Float,
+            viewportW: Float,
+            viewportH: Float,
+            adIndex: Int
+        ): Boolean {
+            if (!isTrustedOriginLoaded) return false
+            return showNativeViewerAdOverlay(leftCss, topCss, widthCss, heightCss, viewportW, viewportH, adIndex)
+        }
+
+        @JavascriptInterface
+        fun hideNativeViewerAd() {
+            nativeViewerAdSeq.incrementAndGet()
+            isNativeViewerAdRequested = false
+            runOnUiThread { hideNativeViewerAdOverlay() }
+        }
+
+        @JavascriptInterface
         @Suppress("UNUSED_PARAMETER")
         fun setInlineAdSlots(headerHeightCss: Float, dpr: Float, slotsJson: String) {
             // No-op: inline ads now scroll natively inside WebView for locked 120fps zero-tearing scroll
@@ -2904,10 +3542,11 @@ class MainActivity : AppCompatActivity() {
         private const val ADMOB_BOTTOM_BANNER_ID = "ca-app-pub-9124179274908260/9392729034"
         private const val ADMOB_INLINE_BANNER_ID = "ca-app-pub-9124179274908260/1290161125"
         private const val ADMOB_INTERSTITIAL_ID = "ca-app-pub-9124179274908260/1690653780"
+        private const val ADMOB_NATIVE_ID = "ca-app-pub-9124179274908260/8523551219"
         private const val KEY_TREE_URI = "wa_tree_uri"
         private const val KEY_LAST_STATUSES_JSON = "wa_last_statuses_json"
         private const val KEY_CACHE_VERSION = "web_cache_ver"
         private const val KEY_NOTIF_PROMPTED = "notif_perm_prompted"
-        private const val CACHE_VERSION = 51
+        private const val CACHE_VERSION = 53
     }
 }

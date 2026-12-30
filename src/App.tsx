@@ -17,7 +17,6 @@ import {
   Share2,
   ShieldCheck,
   Sticker,
-  WifiOff,
   X,
 } from 'lucide-react';
 import { StatusItem, TabKey } from './types';
@@ -2005,14 +2004,6 @@ export default function App() {
         );
       })()}
 
-      {/* Offline Indicator */}
-      {!isOnline && (
-        <div className="fixed bottom-16 left-3 z-40 flex items-center gap-1.5 rounded-lg bg-[#1C1410] px-3 py-1.5 text-xs font-semibold text-white shadow-md">
-          <WifiOff className="h-3.5 w-3.5 text-[#FB923C]" />
-          <span>{t.offline}</span>
-        </div>
-      )}
-
       {/* Compact Toast — z-[90] so Save/Share confirmations ALWAYS show above Fullscreen Viewer */}
       {toast && (
         <div
@@ -2161,11 +2152,27 @@ export default function App() {
               <button
                 type="button"
                 onClick={async () => {
+                  let copied = false;
                   try {
                     await navigator.clipboard.writeText(appShareUrl);
-                    showToast(t.toastLinkCopied);
+                    copied = true;
                   } catch {
-                    showToast('status.vidsaver.in');
+                    try {
+                      const ta = document.createElement('textarea');
+                      ta.value = appShareUrl;
+                      ta.setAttribute('readonly', 'true');
+                      ta.style.position = 'fixed';
+                      ta.style.opacity = '0';
+                      document.body.appendChild(ta);
+                      ta.select();
+                      copied = document.execCommand('copy');
+                      document.body.removeChild(ta);
+                    } catch {
+                      copied = false;
+                    }
+                  }
+                  if (copied) {
+                    showToast(t.toastLinkCopied);
                   }
                   setShowShareAppModal(false);
                 }}

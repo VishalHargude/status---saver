@@ -28,35 +28,57 @@ export const RevisitAdModal: React.FC<RevisitAdModalProps> = ({
   const { t } = useLanguage();
   const isOnline = useOnlineStatus();
   const totalMs = Math.max(1000, durationSeconds * 1000 || DEFAULT_DURATION_MS);
-  const [elapsedMs, setElapsedMs] = useState<number>(0);
+  const [secondsLeft, setSecondsLeft] = useState<number>(() => Math.ceil(totalMs / 1000));
+  const [isReady, setIsReady] = useState<boolean>(false);
   const [heroLoaded, setHeroLoaded] = useState<boolean>(false);
   const [heroFailed, setHeroFailed] = useState<boolean>(false);
+  const elapsedRef = useRef<number>(0);
+  const ringCircleRef = useRef<SVGCircleElement | null>(null);
   const lastTickRef = useRef<number>(Date.now());
   const onCompleteRef = useRef(onComplete);
   onCompleteRef.current = onComplete;
   const didAutoCloseRef = useRef<boolean>(false);
 
-  // Smoothly count down 5 seconds ONLY while the user is actively viewing the app screen
+  // Silky 60-120fps ring animation via direct SVG DOM ref update (only 5 React renders instead of 150!)
   useEffect(() => {
-    setElapsedMs(0);
+    elapsedRef.current = 0;
     lastTickRef.current = Date.now();
+    didAutoCloseRef.current = false;
+    setIsReady(false);
+    setSecondsLeft(Math.ceil(totalMs / 1000));
+    if (ringCircleRef.current) {
+      ringCircleRef.current.style.strokeDashoffset = `${RING_CIRCUMFERENCE}`;
+    }
 
-    const interval = window.setInterval(() => {
+    let rafId = 0;
+    let lastShownSec = Math.ceil(totalMs / 1000);
+
+    const step = () => {
       const now = Date.now();
       const delta = Math.min(120, Math.max(0, now - lastTickRef.current));
       lastTickRef.current = now;
 
-      if (document.visibilityState !== 'visible') return;
-
-      setElapsedMs((prev) => {
-        const next = prev + delta;
-        if (next >= totalMs) {
-          window.clearInterval(interval);
-          return totalMs;
+      if (document.visibilityState === 'visible') {
+        const next = Math.min(totalMs, elapsedRef.current + delta);
+        elapsedRef.current = next;
+        const progress = next / totalMs;
+        if (ringCircleRef.current) {
+          ringCircleRef.current.style.strokeDashoffset = `${RING_CIRCUMFERENCE * (1 - progress)}`;
         }
-        return next;
-      });
-    }, 33);
+        const remainingSec = Math.ceil(Math.max(0, totalMs - next) / 1000);
+        if (remainingSec !== lastShownSec) {
+          lastShownSec = remainingSec;
+          setSecondsLeft(remainingSec);
+        }
+        if (next >= totalMs) {
+          setIsReady(true);
+          return;
+        }
+      }
+      rafId = window.requestAnimationFrame(step);
+    };
+
+    rafId = window.requestAnimationFrame(step);
 
     const handleVisibility = () => {
       lastTickRef.current = Date.now();
@@ -64,13 +86,9 @@ export const RevisitAdModal: React.FC<RevisitAdModalProps> = ({
     document.addEventListener('visibilitychange', handleVisibility);
 
     return () => {
-      window.clearInterval(interval);
+      window.cancelAnimationFrame(rafId);
       document.removeEventListener('visibilitychange', handleVisibility);
     };
-  }, [totalMs, adSeed]);
-
-  useEffect(() => {
-    didAutoCloseRef.current = false;
   }, [totalMs, adSeed]);
 
   // Block Escape / Backspace / BrowserBack / arrow keys so user cannot bypass the 5s ad or navigate statuses behind it
@@ -90,12 +108,6 @@ export const RevisitAdModal: React.FC<RevisitAdModalProps> = ({
     window.addEventListener('keydown', handleKeyGuard, true);
     return () => window.removeEventListener('keydown', handleKeyGuard, true);
   }, []);
-
-  const remainingMs = Math.max(0, totalMs - elapsedMs);
-  const secondsLeft = Math.ceil(remainingMs / 1000);
-  const isReady = remainingMs <= 0;
-  const progress = Math.min(1, elapsedMs / totalMs);
-  const strokeDashoffset = RING_CIRCUMFERENCE * (1 - progress);
 
   useEffect(() => {
     if (!autoCloseWhenReady || !isReady || didAutoCloseRef.current) return;
@@ -187,6 +199,7 @@ export const RevisitAdModal: React.FC<RevisitAdModalProps> = ({
                   strokeWidth="3.5"
                 />
                 <circle
+                  ref={ringCircleRef}
                   cx="22"
                   cy="22"
                   r={RING_RADIUS}
@@ -195,7 +208,7 @@ export const RevisitAdModal: React.FC<RevisitAdModalProps> = ({
                   strokeWidth="3.5"
                   strokeLinecap="round"
                   strokeDasharray={RING_CIRCUMFERENCE}
-                  strokeDashoffset={strokeDashoffset}
+                  strokeDashoffset={RING_CIRCUMFERENCE}
                 />
               </svg>
 
